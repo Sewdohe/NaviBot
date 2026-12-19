@@ -36,6 +36,12 @@ end)
 | --- | --- | --- |
 | `"message"` | `NaviMsg` | Fired for every message (same data as `navi.register`) |
 | `"member_join"` | `{user_id, username, guild_id}` | Fired when a new member joins the guild |
+| `"member_leave"` | `{user_id, username, guild_id}` | Fired when a member leaves (since v1.2.0) |
+| `"message_edit"` | `{message_id, channel_id, guild_id, new_content}` | Fired when a message is edited (since v1.2.0) |
+| `"message_delete"` | `{message_id, channel_id, guild_id}` | Fired when a message is deleted (since v1.2.0) |
+| `"voice_state_update"` | see `on_voice_state_update` below | Fired on any voice state change (since v1.2.0) |
+
+Prefer these events over the global callbacks below: any number of plugins can listen to an event, but only one plugin can own a global callback.
 
 You can use `navi.on("message", ...)` as an alternative to `navi.register`. Both work identically.
 

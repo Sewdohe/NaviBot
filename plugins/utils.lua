@@ -66,6 +66,9 @@ end)
 navi.create_slash("editembed", "Edit and re-send a stored embed", {
     { name = "channel", description = "The channel the embed was originally sent to", type = "channel", required = true }
 }, function(ctx)
+    if not navi.require_perm(ctx, "admin") then
+        return
+    end
     local channel_id = ctx.args.channel
     local json = navi.db.get("embed_" .. channel_id)
     if not json or json == "" then

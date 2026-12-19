@@ -11,6 +11,7 @@ navi.register_config("verification", {
 navi.create_slash("setup_verification", "Spawns the human verification panel in the current channel", {},
   ---@param ctx NaviSlashCtx
   function(ctx)
+    if not navi.require_perm(ctx, "admin") then return end
     -- Spawn a rich embed with the verify button
     navi.send_message(ctx.channel_id, {
       title = "🛡️ Server Verification",
@@ -28,7 +29,7 @@ navi.create_slash("setup_verification", "Spawns the human verification panel in 
     })
 
     -- Silent confirmation to the admin who ran the command
-    ctx.reply("Verification panel spawned successfully!")
+    ctx.reply("Verification panel spawned successfully!", true)
   end)
 
 -- 3. Component Handler for the Button

@@ -1,114 +1,66 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Working notes for AI assistants (and humans) on NaviBot. Verified against the code at v1.1.0 (2026-12-19).
 
 ## Commands
 
 ```bash
-# Run the bot (requires .env with DISCORD_TOKEN)
-cargo run
-
-# Build release binary
-cargo build --release
-
-# Check for compile errors without building
-cargo check
+cargo run              # run the bot + TUI (needs .env with DISCORD_TOKEN)
+cargo check            # compile check (clean as of 2026-12-19)
+cargo build --release  # release binary
 ```
 
-There is no test suite. The `.env` file must contain `DISCORD_TOKEN=your_token_here`.
+No test suite. Releases: push a `v*` tag; `.github/workflows/release.yml` builds linux/linux-arm64/windows/macos zips, which `src/updater.rs` downloads for in-app self-update (`U` in the TUI).
 
-## Architecture
+## What it is
 
-NaviBot is a **Rust core + hot-reloadable Lua plugin system** for Discord. The Rust binary handles all Discord API I/O, database access, and async runtime. All bot features live in Lua plugins under `plugins/`.
+A self-hosted Discord bot: a Rust binary (poise/serenity + mlua Lua 5.4 + rusqlite + ratatui) that runs Lua plugins from `plugins/`. Each operator runs their own copy with their own bot token and manages it from the terminal UI. It is meant to run as one instance per Discord guild.
 
-### Key Source Files
+## Source map
 
-| File | Purpose |
+| Path | Role |
 |---|---|
-| `src/main.rs` | Entry point; spawns bot thread + TUI thread; sets up inter-thread channels |
-| `src/engine.rs` | Loads Lua runtime, executes core files and plugins, binds all `navi.*` Rust functions |
-| `src/events.rs` | Discord event handlers; bridges serenity events into Lua callbacks |
-| `src/types.rs` | Shared types: `Data`, `BotEvent`, `AdminCommand`, `ConfigRegistry` |
-| `src/commands.rs` | Prefix commands (`!reload`, `!sync`) |
-| `src/tui.rs` | Ratatui TUI dashboard; settings editor, log viewer, key bindings |
-| `core/events.lua` | Inter-plugin event bus (`navi.on`, `navi.emit`) |
-| `core/components.lua` | Discord UI component (button/select) handler registration |
-| `navi_api.lua` | EmmyLua `@meta` annotations for IDE autocomplete — **not loaded at runtime** |
+| `src/main.rs` | Entry. Spawns the bot thread (tokio), runs the TUI on the main thread. Holds the **admin loop**: handles every `AdminCommand` (reload, cache refresh, config saves, list edits, plugin install, update). Also plugin-manifest fetch/download. |
+| `src/types.rs` | Shared types: `Data`, `BotEvent` (bot→TUI), `AdminCommand` (TUI→bot), config schema types, `PermLevel`, `DiscordState`. |
+| `src/engine.rs` | `init()`: builds the Lua VM, opens `navi.db`, creates the `navi` global, calls each `engine/*::register`, loads plugins. |
+| `src/engine/plugins.rs` | Plugin loader (topo-sorted by `navi.depends_on`), bakes in `core/*.lua` via `include_str!`, guards the global `on_message`, builds and uploads slash commands. |
+| `src/engine/registry.rs` | `navi.register`, `navi.create_slash` (+ autocomplete extraction), `navi.depends_on`, the `on_message` dispatcher. |
+| `src/engine/db.rs` | SQLite kv store bindings + the Lua `navi.db.*` wrapper (auto-namespacing), `navi.json`. |
+| `src/engine/config.rs` | `navi.register_config` → `ConfigRegistry` (what the TUI edits). |
+| `src/engine/perms.rs` | Role→level mappings, `navi.check_perm/require_perm/get_perm_level`. Server owner is automatically `owner`. |
+| `src/engine/messaging.rs`, `discord.rs` | Sending messages/embeds, roles, members, channels, bot status. |
+| `src/engine/intervals.rs` | Timed intervals; cancelled on every reload. |
+| `src/events.rs` + `src/events/*` | Serenity event → Lua bridge (messages, slash, autocomplete, components, modals, reactions, members, voice, guild cache). |
+| `src/tui.rs` + `src/tui/*` | Dashboard: `draw.rs` (largest file), `input.rs` (keys), `state.rs`. |
+| `src/updater.rs` | GitHub-release self-updater. |
+| `core/*.lua` | Built into the binary: event bus, component and modal handler registries. Editing these needs a recompile. |
+| `plugins/*.lua` | Shipped plugins: automod, economy, leveling, stats, utils, verification, warns. |
+| `navi_api.lua` | EmmyLua type stubs; **the authoritative Lua API list**. Not loaded at runtime. |
+| `docs/` | Plugin-author docs (index → sections). Keep in sync with `navi_api.lua`. |
 
-### Thread Model
+## Key mechanics
 
-Two threads communicate via unbounded channels:
+- **Threads:** bot thread and TUI thread talk over unbounded mpsc channels. The Lua VM sits in `Arc<Mutex<Lua>>`; every event handler locks it. Never hold the lock across an `.await`. Lua callbacks that hit Discord (`ctx.reply`, etc.) `tokio::spawn` the HTTP call.
+- **Reload (`r`):** cancels intervals, resets `navi.listeners`, re-runs core + all plugins in the same VM, then re-uploads slash commands. Old globals and tables a plugin set are **not** cleared.
+- **Load order:** alphabetical, then topologically sorted by `navi.depends_on("x")`, found by scanning the source text, not by running it. The first plugin that errors **stops loading the rest**.
+- **Slash commands:** a plugin with one command → top-level `/name`. A plugin with 2+ → `/plugin subcommand`. Commands are registered **per guild** (`set_commands` for every guild) on start and reload. `!sync` and `!reload` are prefix commands in `src/commands.rs`.
+- **Database:** one table, `kv_store(key TEXT PRIMARY KEY, value TEXT)`. `navi.db.get/set` prefix keys that have no `:` with the calling plugin's filename (via `debug.getinfo`). Keys that already contain `:` are used as-is. Config lives at `config:<plugin>:<key>`. List configs live at `config:<plugin>:<key>:<N>` + `:_count`, with JSON items. `navi.db.query(sql)` returns only columns 0 and 1 as `{key, value}`.
+- **Permissions:** levels are user < helper < moderator < admin < owner. Mappings are stored as a list config under the `permissions` pseudo-plugin.
 
-- **Bot thread** (tokio): runs the Discord client, Lua engine, and admin command loop
-- **TUI thread** (main): renders the terminal dashboard, sends `AdminCommand` to bot thread
+## Limits and gotchas (read before building)
 
-`AdminCommand` enum drives hot-reload (`Reload`), graceful shutdown (`Shutdown`), config persistence (`SaveConfig`), and Discord cache refresh (`RefreshCache`).
+1. **One instance per guild, by design.** Config keys, permission mappings, XP, balances and the TUI cache ignore `guild_id`. That is intended: each server runs its own NaviBot. Don't build per-guild isolation.
+2. **Plugins are not sandboxed.** The VM is `StdLib::ALL_SAFE | DEBUG`, so plugins get `io` and `os` and can read `.env` (the token) or delete files. Community plugins from the manifest (`Sewdohe/navibot-plugins`) are downloaded and run with no review or signature.
+3. **`navi.db` is committed to git** (`.gitignore` says `navi.dv`, a typo), and the repo is public. Check what it holds before the next push.
+4. Raw `navi.db.query` takes any SQL string, so string-built queries can be injected if they include user input.
+5. Slash upload loops over every guild on each reload. That's fine for a few servers; it would hit rate limits at scale (global commands would be better).
+6. `main.rs` is ~500 lines, mostly the admin loop's list-config code duplicated in three arms. It's a candidate for moving into `engine/config.rs`.
 
-### Plugin System
+## Adding a plugin
 
-Plugins are `.lua` files in `plugins/`. The engine loads them alphabetically after executing `core/events.lua` and `core/components.lua`. All `navi.*` APIs are injected into the Lua global before any plugin runs.
+Create `plugins/<name>.lua`, use `navi.register_config`, `navi.create_slash`, `navi.register` and `navi.on`/`navi.emit` (see `navi_api.lua` + `docs/`). Press `r` in the TUI. New slash commands sync automatically on reload.
 
-**Standard plugin structure:**
+## Repos
 
-```lua
--- 1. Register TUI-editable config (persisted in SQLite)
-navi.register_config("plugin_name", {
-    { key = "some_key", name = "Display Name", type = "string", default = "value" }
-})
-
--- 2. Declare slash commands
-navi.create_slash("command", "Description", {options...}, function(ctx)
-    local val = navi.db.get("some_key")  -- auto-namespaced to "plugin_name:some_key"
-    ctx.reply("response", true)          -- true = ephemeral
-end)
-
--- 3. Listen to message events
-navi.register(function(msg)
-    if msg.author_bot then return end
-    -- msg.content, msg.channel_id, msg.author_id, msg.guild_id
-end)
-
--- 4. Inter-plugin event bus
-navi.on("plugin:event_name", function(data) ... end)
-navi.emit("plugin:event_name", { key = value })
-```
-
-### Database
-
-SQLite (`navi.db`) is a single key-value table (`kv_store`). The Lua `navi.db.get/set` wrappers **automatically prepend the calling plugin's filename** as a namespace (e.g., a `get("balance")` call from `economy.lua` reads key `economy:balance`). Use `navi.db.query(sql)` for raw SQL when needed (e.g., leaderboards with `ORDER BY`).
-
-### Navi API Surface (Lua globals)
-
-- `navi.create_slash(name, desc, options, fn)` — register a slash command
-- `navi.register(fn)` — register a message listener
-- `navi.on(event, fn)` / `navi.emit(event, data)` — inter-plugin event bus
-- `navi.db.get(key)` / `navi.db.set(key, val)` / `navi.db.query(sql)` — database
-- `navi.say(channel_id, text)` — send plain text message
-- `navi.send_message(channel_id, embed_table)` — send embed
-- `navi.add_role(guild_id, user_id, role_id)` / `navi.remove_role(...)` — role management
-- `navi.register_config(plugin, schema)` — declare TUI-configurable settings
-- `navi.get_roles(guild_id)` / `navi.get_channels(guild_id)` — Discord cache lookups
-
-### TUI Key Bindings
-
-| Key | Action |
-|---|---|
-| `q` | Graceful shutdown |
-| `r` | Hot-reload all Lua plugins |
-| `c` | Open settings/config dashboard |
-| `l` | Return to live logs |
-| `i` | Open terminal input |
-| `u` | Refresh Discord roles/channels cache |
-| `U` | Check GitHub for updates and self-update |
-| `Up/Down/Enter` | Navigate and edit configs |
-
-### Adding a New Plugin
-
-1. Create `plugins/yourplugin.lua`
-2. Use `navi.register_config`, `navi.create_slash`, `navi.register`, and/or `navi.on` as needed
-3. Press `r` in the TUI to hot-reload — no Rust recompilation required
-4. Run `!sync` (prefix command) in Discord to register any new slash commands with the API
-
-### IDE Autocomplete
-
-Place `navi_api.lua` in a non-`plugins/` directory (e.g., `.types/`). LuaLS/EmmyLua will pick up the `@meta` annotations and provide autocomplete for all `navi.*` APIs and context types (`NaviSlashCtx`, `NaviMsg`, `NaviComponentCtx`, etc.).
+- Engine: github.com/Sewdohe/NaviBot (public).
+- Plugin manifest: github.com/Sewdohe/navibot-plugins (public), `manifest.json` fetched by the TUI plugin browser.

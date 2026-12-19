@@ -34,6 +34,13 @@ function on_member_join(user_id, username, guild_id)
   })
 end
 
+-- Bridges for single-owner Discord callbacks, so any number of plugins can
+-- listen with navi.on(...) instead of fighting over one global function.
+function on_member_leave(data) navi.emit("member_leave", data) end
+function on_message_edit(data) navi.emit("message_edit", data) end
+function on_message_delete(data) navi.emit("message_delete", data) end
+function on_voice_state_update(data) navi.emit("voice_state_update", data) end
+
 -- The bridge for new messages
 function on_message(msg)
   -- Support navi.register() listeners

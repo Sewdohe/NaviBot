@@ -36,9 +36,9 @@ pub fn register(lua: &Lua, navi: &LuaTable, tui_tx: UnboundedSender<BotEvent>) -
                 src = src:gsub("plugins[/\\]", "")
                 return "[" .. src .. "]"
             end
-            navi.log.info  = function(msg) navi.log._info(source()  .. tostring(msg)) end
-            navi.log.warn  = function(msg) navi.log._warn(source()  .. tostring(msg)) end
-            navi.log.error = function(msg) navi.log._error(source() .. tostring(msg)) end
+            navi.log.info  = function(msg) navi.log._info(source() .. " " .. tostring(msg)) end
+            navi.log.warn  = function(msg) navi.log._warn(source() .. " " .. tostring(msg)) end
+            navi.log.error = function(msg) navi.log._error(source() .. " " .. tostring(msg)) end
         end
     "#).exec()?;
 

@@ -1,4 +1,19 @@
 use mlua::prelude::*;
+use std::num::NonZeroU64;
+
+/// Parse a Discord ID passed in from Lua.
+///
+/// Serenity's `XId::new(0)` panics, and a panic while the Lua lock is held would
+/// poison it and take the whole bot down. Bad IDs are logged and return `None`.
+pub(super) fn parse_id<T: From<NonZeroU64>>(func: &str, what: &str, raw: &str) -> Option<T> {
+    match raw.trim().parse::<NonZeroU64>() {
+        Ok(id) => Some(T::from(id)),
+        Err(_) => {
+            crate::log::warn(format!("[navi.{func}] ignored: invalid {what} ID '{raw}'"));
+            None
+        }
+    }
+}
 
 pub(super) fn json_to_lua<'lua>(lua: &'lua Lua, val: serde_json::Value) -> LuaResult<mlua::Value<'lua>> {
     match val {
@@ -24,8 +39,16 @@ pub(super) fn json_to_lua<'lua>(lua: &'lua Lua, val: serde_json::Value) -> LuaRe
     }
 }
 
-pub(super) fn lua_to_json<'lua>(val: mlua::Value<'lua>) -> serde_json::Value {
+/// Tables nested deeper than this (or containing themselves) are cut off with null.
+const MAX_DEPTH: usize = 32;
+
+pub(super) fn lua_to_json(val: mlua::Value<'_>) -> serde_json::Value {
+    to_json(val, MAX_DEPTH)
+}
+
+fn to_json(val: mlua::Value<'_>, depth: usize) -> serde_json::Value {
     match val {
+        mlua::Value::Table(_) if depth == 0 => serde_json::Value::Null,
         mlua::Value::Nil           => serde_json::Value::Null,
         mlua::Value::Boolean(b)    => serde_json::Value::Bool(b),
         mlua::Value::Integer(i)    => serde_json::Value::Number(i.into()),
@@ -39,7 +62,7 @@ pub(super) fn lua_to_json<'lua>(val: mlua::Value<'lua>) -> serde_json::Value {
             if len > 0 {
                 let arr: Vec<_> = (1..=len)
                     .filter_map(|i| t.get::<_, mlua::Value>(i).ok())
-                    .map(lua_to_json)
+                    .map(|v| to_json(v, depth - 1))
                     .collect();
                 if arr.len() == len { return serde_json::Value::Array(arr); }
             }
@@ -50,7 +73,7 @@ pub(super) fn lua_to_json<'lua>(val: mlua::Value<'lua>) -> serde_json::Value {
                     mlua::Value::Integer(i) => i.to_string(),
                     _ => continue,
                 };
-                map.insert(key, lua_to_json(pair.1));
+                map.insert(key, to_json(pair.1, depth - 1));
             }
             serde_json::Value::Object(map)
         }

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en" data-theme="mocha">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NaviBot</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main id="login" hidden>
+    <form class="panel" id="login-form">
+      <h2>NaviBot</h2>
+      <input type="text" name="username" value="admin" autocomplete="username" hidden>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <button class="primary">Sign in</button>
+      <p id="login-error" role="alert"></p>
+    </form>
+  </main>
+
+  <div id="app" hidden>
+    <header>
+      <strong class="brand">🤖 Navi Engine <span id="version"></span></strong>
+      <span id="online"></span>
+      <span id="uptime" class="dim"></span>
+    </header>
+    <aside>
+      <nav class="panel" aria-label="Views"><h2>Views</h2><div id="views"></div></nav>
+      <section class="panel" id="actions"><h2>Actions</h2><div id="action-list"></div></section>
+    </aside>
+    <main id="view" tabindex="-1"></main>
+    <footer id="hint" class="dim"></footer>
+  </div>
+
+  <dialog id="dialog" class="panel"></dialog>
+  <div id="toasts" role="status"></div>
+</body>
+</html>

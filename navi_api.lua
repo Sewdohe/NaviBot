@@ -219,16 +219,36 @@
 -- 🗄️ DATABASE API
 -------------------------------------------------------------------------------
 
---- A single row returned by `navi.db.query`. Column 0 maps to `key`, column 1 to `value`.
+--- A single row returned by `navi.db.query`. Has every selected column by name; the first two are also `key` and `value`.
 ---@class NaviDBRow
+---@field [string] any
 ---@field key string
 ---@field value string
 
 ---@class NaviDB
 ---@field get fun(key: string): string|nil @Reads a value; the key is auto-namespaced to the calling plugin
 ---@field set fun(key: string, value: string|number|boolean) @Writes a value; the key is auto-namespaced to the calling plugin
----@field query fun(sql: string): NaviDBRow[] @Executes raw SQL and returns an array of `{key, value}` rows
+---@field delete fun(key: string) @Deletes a key; the key is auto-namespaced to the calling plugin
+---@field query fun(sql: string): NaviDBRow[] @Executes raw SQL and returns an array of rows
 ---@field get_list fun(key: string): table[] @Returns all items of a list config field as an array of tables
+
+-------------------------------------------------------------------------------
+-- 📊 WIDGETS
+-------------------------------------------------------------------------------
+
+---@class NaviWidgetBlock
+---@field type "stat"|"bar"|"table"|"text"
+---@field label string|nil @stat, bar
+---@field value string|number|nil @stat, bar (number)
+---@field max number|nil @bar
+---@field columns string[]|nil @table
+---@field rows any[][]|nil @table
+---@field text string|nil @text
+
+---@class NaviRoleCount
+---@field id string
+---@field name string
+---@field count integer
 
 -------------------------------------------------------------------------------
 -- 🚀 THE GLOBAL NAVI API
@@ -285,6 +305,9 @@
 ---@field get_perm_level fun(ctx: NaviSlashCtx|NaviComponentCtx|NaviModalCtx): "user"|"helper"|"moderator"|"admin"|"owner" @Returns the user's highest permission level. Never nil; defaults to "user".
 ---@field depends_on fun(plugin_name: string) @Declares a load-order dependency on another plugin. Call this at the top of your plugin file. The Rust loader scans for these declarations and ensures dependencies execute first. No-op at runtime.
 ---@field dm fun(user_id: string, text: string) @Sends a plain-text DM to a user. Fire-and-forget; logs an error if the user has DMs disabled.
+---@field register_widget fun(id: string, title: string, render: fun(): NaviWidgetBlock[]) @Adds a panel to the Home view of the TUI and web panel
+---@field get_username fun(user_id: string): string @Name of a user the bot has seen, or the ID itself
+---@field get_role_counts fun(): NaviRoleCount[] @How many members have each role, most members first
 ---@field get_member fun(guild_id: string, user_id: string): NaviMember|nil @Fetches live member info from Discord. Returns nil if the member is not found. Blocks until complete.
 ---@field fetch_message fun(channel_id: string, message_id: string): NaviFetchedMessage|nil @Fetches a message by ID. Returns nil if not found or inaccessible. Blocks until complete.
 

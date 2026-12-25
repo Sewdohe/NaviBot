@@ -32,7 +32,7 @@ pub async fn handle(
 
     // Call the Lua handler and collect choices.
     let choices: Vec<(String, String)> = {
-        let lua = data.lua.lock().unwrap();
+        let lua = data.lua();
 
         let handler: Option<mlua::Function> = (|| {
             let navi: mlua::Table = lua.globals().get("navi").ok()?;

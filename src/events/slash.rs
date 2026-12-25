@@ -67,7 +67,7 @@ pub async fn handle(ctx: &serenity::Context, command: &serenity::CommandInteract
     let modal_tx = tx_reply.clone();
 
     {
-        let lua = data.lua.lock().unwrap();
+        let lua = data.lua();
 
         let callback: Option<Function> = (|| {
             let globals = lua.globals();

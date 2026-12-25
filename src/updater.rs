@@ -72,6 +72,7 @@ pub async fn check_and_update(tx: UnboundedSender<BotEvent>) {
         .get("https://api.github.com/repos/Sewdohe/NaviBot/releases/latest")
         .send()
         .await
+        .and_then(|r| r.error_for_status())
     {
         Ok(r) => r,
         Err(e) => {
@@ -134,7 +135,7 @@ pub async fn check_and_update(tx: UnboundedSender<BotEvent>) {
     log(LogLevel::Info, &format!("Downloading {} ...", asset_url));
 
     // 3. Download the zip
-    let zip_bytes = match client.get(&asset_url).send().await {
+    let zip_bytes = match client.get(&asset_url).send().await.and_then(|r| r.error_for_status()) {
         Ok(r) => match r.bytes().await {
             Ok(b) => b.to_vec(),
             Err(e) => {
@@ -215,11 +216,13 @@ fn extract_and_replace(
 
 fn restart_process() -> ! {
     let exe = std::env::current_exe().expect("Could not resolve current exe path");
+    // Leave raw mode first: exec() keeps the terminal exactly as we leave it
+    crate::tui::restore_terminal();
 
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let err = std::process::Command::new(&exe).exec();
+        let err = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).exec();
         // exec() only returns on error
         eprintln!("exec() failed: {}", err);
         std::process::exit(1);
@@ -228,7 +231,7 @@ fn restart_process() -> ! {
     #[cfg(not(unix))]
     {
         // Windows: can't rename a running exe, but we spawn then exit
-        let _ = std::process::Command::new(&exe).spawn();
+        let _ = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).spawn();
         std::process::exit(0);
     }
 }

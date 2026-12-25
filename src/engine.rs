@@ -1,4 +1,4 @@
-mod config;
+pub mod config;
 mod db;
 mod discord;
 mod intervals;
@@ -8,24 +8,43 @@ mod perms;
 mod plugins;
 mod registry;
 mod util;
+mod widgets;
 
-pub use plugins::{load_plugins, read_slash_commands, upload_slash_commands};
+pub use plugins::{
+    list_commands, load_plugins, read_disabled, read_slash_commands, upload_slash_commands,
+    write_disabled,
+};
+pub use widgets::{render_widgets, run_console};
 
-use crate::types::{BotEvent, Data, Error, LogLevel};
+use crate::types::{BotEvent, ConfigRegistry, Error, IntervalRegistry, LogLevel, SharedDiscordState};
 use mlua::prelude::*;
 use mlua::{LuaOptions, StdLib};
 use poise::serenity_prelude as serenity;
 use rusqlite::Connection;
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::mpsc::UnboundedSender;
 
-pub async fn init(
-    ctx: &serenity::Context,
+/// The running Lua VM and its database.
+#[derive(Clone)]
+pub struct Engine {
+    pub lua: Arc<Mutex<Lua>>,
+    pub db: Arc<Mutex<Connection>>,
+}
+
+/// Build the Lua VM and register the `navi` API. Plugins are not loaded yet.
+///
+/// `shard` is only needed for the bot's presence; without one (tests, demo mode)
+/// `navi.set_status` does nothing.
+pub fn init(
+    http: &Arc<serenity::Http>,
+    shard: Option<serenity::ShardMessenger>,
+    db_path: &Path,
     tui_tx: UnboundedSender<BotEvent>,
-    config_registry: crate::types::ConfigRegistry,
-    discord_state: crate::types::SharedDiscordState,
-    interval_registry: crate::types::IntervalRegistry,
-) -> Result<Data, Error> {
+    config_registry: ConfigRegistry,
+    discord_state: SharedDiscordState,
+    interval_registry: IntervalRegistry,
+) -> Result<Engine, Error> {
     let _ = tui_tx.send(BotEvent::Log(LogLevel::Info, "--- Engine Initialization ---".into()));
 
     // Shared handle that lets interval tasks acquire Arc<Mutex<Lua>> once init() is done
@@ -35,12 +54,11 @@ pub async fn init(
     let lua = unsafe { Lua::unsafe_new_with(libs, LuaOptions::default()) };
 
     // DATABASE
-    let conn = Connection::open("navi.db").expect("Failed to open DB");
+    let conn = Connection::open(db_path)?;
     conn.execute(
         "CREATE TABLE IF NOT EXISTS kv_store (key TEXT PRIMARY KEY, value TEXT)",
         (),
-    )
-    .expect("Failed to create DB table");
+    )?;
     let db = Arc::new(Mutex::new(conn));
 
     // CREATE 'navi' TABLE
@@ -49,24 +67,20 @@ pub async fn init(
 
     logging::register(&lua, &navi, tui_tx.clone())?;
     db::register(&lua, &navi, db.clone())?;
-    messaging::register(&lua, &navi, ctx, tui_tx.clone())?;
-    discord::register(&lua, &navi, ctx, tui_tx.clone(), discord_state.clone())?;
+    messaging::register(&lua, &navi, http, shard, tui_tx.clone())?;
+    discord::register(&lua, &navi, http, tui_tx.clone(), discord_state.clone())?;
     config::register(&lua, &navi, db.clone(), config_registry.clone(), tui_tx.clone())?;
-    intervals::register(&lua, &navi, lua_holder.clone(), interval_registry.clone(), tui_tx.clone())?;
+    intervals::register(&lua, &navi, lua_holder.clone(), interval_registry, tui_tx.clone())?;
     registry::register(&lua, &navi)?;
-    perms::init(&lua, &navi, db.clone(), config_registry.clone(), discord_state.clone(), tui_tx.clone())?;
+    widgets::register(&lua, &navi)?;
+    perms::init(&lua, &navi, db.clone(), config_registry, discord_state, tui_tx)?;
 
-    let (load_level, load_report) = load_plugins(&lua, &interval_registry);
-    let _ = tui_tx.send(BotEvent::Log(load_level, load_report));
+    drop(navi); // VERY IMPORTANT: it borrows `lua`, which moves into the Arc below
+    let lua = Arc::new(Mutex::new(lua));
+    let _ = lua_holder.set(lua.clone()); // unblocks any interval tasks that have already ticked
 
-    drop(navi); // VERY IMPORTANT: drop before creating Data to avoid deadlock
-    let lua_arc = Arc::new(Mutex::new(lua));
-    let _ = lua_holder.set(lua_arc.clone()); // unblocks any interval tasks that have already ticked
-
-    Ok(Data {
-        lua: lua_arc,
-        tui_tx,
-        discord_state,
-        interval_registry,
-    })
+    Ok(Engine { lua, db })
 }
+
+#[cfg(test)]
+pub mod tests;

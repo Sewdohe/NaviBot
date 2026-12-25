@@ -115,3 +115,24 @@ navi.register_modal("modal_editembed", function(ctx)
     ctx.reply("✅ Embed updated and re-sent to <#" .. channel_id .. ">!", true)
     navi.db.set("pending_edit_" .. ctx.user_id, "")
 end)
+
+-- ---------------------------------------------------------------------------
+-- /role_counts  (moderator)
+-- ---------------------------------------------------------------------------
+
+navi.create_slash("role_counts", "Show how many members have each role", {}, function(ctx)
+    if not navi.require_perm(ctx, "moderator") then return end
+
+    local lines, length = {}, 0
+    for _, role in ipairs(navi.get_role_counts()) do
+        local line = "**" .. role.count .. "** <@&" .. role.id .. ">"
+        length = length + #line + 1
+        if length > 4000 then break end -- Discord's embed limit is 4096
+        table.insert(lines, line)
+    end
+    ctx.reply_embed({
+        title       = "🎭 Members per role",
+        color       = 0x5865F2,
+        description = #lines > 0 and table.concat(lines, "\n") or "This server has no roles yet.",
+    }, true)
+end)

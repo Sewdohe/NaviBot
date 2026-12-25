@@ -109,3 +109,19 @@ navi.create_slash("stats", "Post a live-updating server statistics embed (admin 
         ctx.reply("❌ Failed to post the stats embed.", true)
     end
 end)
+
+-- ---------------------------------------------------------------------------
+-- Dashboard widget (TUI home view and web panel)
+-- ---------------------------------------------------------------------------
+
+navi.register_widget("totals", "All-Time Totals", function()
+    local function stat(label, key)
+        return { type = "stat", label = label, value = navi.db.get(key) or "0" }
+    end
+    return {
+        stat("Messages", "stats:total_messages"),
+        stat("Joins", "stats:total_joins"),
+        stat("Level-ups", "stats:total_levelups"),
+        stat("Transfers", "stats:total_transfers"),
+    }
+end)

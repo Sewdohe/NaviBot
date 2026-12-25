@@ -2,7 +2,7 @@ use crate::types::{Data, Error, LogLevel};
 use poise::serenity_prelude as serenity;
 
 pub async fn handle(new: &serenity::VoiceState, data: &Data) -> Result<(), Error> {
-    let lua = data.lua.lock().unwrap();
+    let lua = data.lua();
     if let Ok(func) = lua.globals().get::<_, mlua::Function>("on_voice_state_update") {
         let t = lua.create_table()?;
         t.set("user_id", new.user_id.get().to_string())?;

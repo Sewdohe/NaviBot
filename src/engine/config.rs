@@ -218,3 +218,138 @@ pub fn register(
 
     Ok(())
 }
+
+// ------------------------------------------------------------------
+// Editing configs. The TUI and the web panel both go through these.
+
+/// Check a value against its field type. Returns the value to store.
+pub fn validate(kind: ConfigType, enum_options: &[String], value: &str) -> Result<String, String> {
+    let v = value.trim();
+    match kind {
+        ConfigType::Number if v.is_empty() || v.parse::<f64>().is_ok_and(|n| n.is_finite()) => Ok(v.into()),
+        ConfigType::Number => Err(format!("'{}' is not a number", v)),
+        ConfigType::Boolean if v == "true" || v == "false" => Ok(v.into()),
+        ConfigType::Boolean => Err("must be true or false".into()),
+        ConfigType::Channel | ConfigType::Role | ConfigType::Category
+            if v.is_empty() || v.parse::<std::num::NonZeroU64>().is_ok() => Ok(v.into()),
+        ConfigType::Channel | ConfigType::Role | ConfigType::Category => {
+            Err(format!("'{}' is not a Discord ID", v))
+        }
+        ConfigType::Enum if v.is_empty() || enum_options.iter().any(|o| o == v) => Ok(v.into()),
+        ConfigType::Enum => Err(format!("must be one of: {}", enum_options.join(", "))),
+        ConfigType::List => Err("lists are edited item by item".into()),
+        ConfigType::String => Ok(value.into()),
+    }
+}
+
+fn put(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR REPLACE INTO kv_store (key, value) VALUES (?1, ?2)",
+        (key, value),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+fn find<'a>(
+    registry: &'a mut HashMap<String, PluginSchema>,
+    plugin: &str,
+    key: &str,
+) -> Result<&'a mut ConfigField, String> {
+    registry
+        .get_mut(plugin)
+        .and_then(|s| s.fields.iter_mut().find(|f| f.key == key))
+        .ok_or_else(|| format!("no such setting: {}.{}", plugin, key))
+}
+
+pub fn save(
+    db: &Mutex<Connection>,
+    registry: &ConfigRegistry,
+    plugin: &str,
+    key: &str,
+    value: &str,
+) -> Result<(), String> {
+    let mut registry = registry.lock().unwrap();
+    let field = find(&mut registry, plugin, key)?;
+    let value = validate(field.field_type, &field.enum_options, value)
+        .map_err(|e| format!("{}: {}", field.name, e))?;
+    put(&db.lock().unwrap(), &format!("config:{}:{}", plugin, key), &value)?;
+    field.default_value = value;
+    Ok(())
+}
+
+pub enum ListEdit {
+    Append(HashMap<String, String>),
+    Update(usize, HashMap<String, String>),
+    Delete(usize),
+}
+
+/// Apply one change to a list setting. `expected` guards against editing the
+/// wrong row when someone else changed the list in the meantime.
+pub fn edit_list(
+    db: &Mutex<Connection>,
+    registry: &ConfigRegistry,
+    plugin: &str,
+    key: &str,
+    edit: ListEdit,
+    expected: Option<&HashMap<String, String>>,
+) -> Result<(), String> {
+    let mut registry = registry.lock().unwrap();
+    let field = find(&mut registry, plugin, key)?;
+    if field.field_type != ConfigType::List {
+        return Err(format!("{} is not a list", field.name));
+    }
+
+    let clean = |item: HashMap<String, String>| -> Result<HashMap<String, String>, String> {
+        let mut out = HashMap::new();
+        for sub in &field.item_schema {
+            let raw = item.get(&sub.key).map(String::as_str).unwrap_or("");
+            // An untouched toggle is "off"
+            let raw = if raw.is_empty() && sub.field_type == ConfigType::Boolean { "false" } else { raw };
+            let value = validate(sub.field_type, &sub.enum_options, raw)
+                .map_err(|e| format!("{}: {}", sub.name, e))?;
+            out.insert(sub.key.clone(), value);
+        }
+        Ok(out)
+    };
+
+    let mut items = field.list_items.clone();
+    let row = |i: usize| -> Result<usize, String> {
+        match (items.get(i), expected) {
+            (None, _) => Err("that item no longer exists".into()),
+            (Some(cur), Some(want)) if cur != want => {
+                Err("the list changed since you opened it, try again".into())
+            }
+            _ => Ok(i),
+        }
+    };
+    match edit {
+        ListEdit::Append(item) => items.push(clean(item)?),
+        ListEdit::Update(i, item) => {
+            let i = row(i)?;
+            items[i] = clean(item)?;
+        }
+        ListEdit::Delete(i) => {
+            let i = row(i)?;
+            items.remove(i);
+        }
+    }
+
+    // Rewrite the whole list in one transaction so a crash can't leave it half-saved
+    let prefix = format!("config:{}:{}", plugin, key);
+    let mut conn = db.lock().unwrap();
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for i in items.len()..field.list_items.len() {
+        tx.execute("DELETE FROM kv_store WHERE key = ?1", [format!("{}:{}", prefix, i)])
+            .map_err(|e| e.to_string())?;
+    }
+    for (i, item) in items.iter().enumerate() {
+        let json = serde_json::to_string(item).map_err(|e| e.to_string())?;
+        put(&tx, &format!("{}:{}", prefix, i), &json)?;
+    }
+    put(&tx, &format!("{}:_count", prefix), &items.len().to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+
+    field.list_items = items;
+    Ok(())
+}

@@ -2,7 +2,7 @@ use crate::types::{Data, Error, LogLevel};
 use poise::serenity_prelude as serenity;
 
 pub async fn handle_leave(user: &serenity::User, guild_id: serenity::GuildId, data: &Data) -> Result<(), Error> {
-    let lua = data.lua.lock().unwrap();
+    let lua = data.lua();
     if let Ok(func) = lua.globals().get::<_, mlua::Function>("on_member_leave") {
         let t = lua.create_table()?;
         t.set("user_id", user.id.get().to_string())?;
@@ -21,7 +21,7 @@ pub async fn handle(member: &serenity::Member, data: &Data) -> Result<(), Error>
         format!("👋 User Joined: {}", member.user.name),
     ));
 
-    let lua = data.lua.lock().unwrap();
+    let lua = data.lua();
     if let Ok(func) = lua.globals().get::<_, mlua::Function>("on_member_join") {
         if let Err(e) = func.call::<_, ()>((
             member.user.id.get().to_string(),

@@ -167,3 +167,21 @@ navi.create_slash("clearwarns", "Clear all warnings for a user", {
 
     log_warn(cfg("log_channel",""), "cleared", target_id, target_id, tostring(ctx.user_id), ctx.username, reason, 0)
 end)
+
+-- ---------------------------------------------------------------------------
+-- Dashboard widget (TUI home view and web panel)
+-- ---------------------------------------------------------------------------
+
+navi.register_widget("warned", "Active Warnings", function()
+    local rows = navi.db.query("SELECT key, value FROM kv_store WHERE key LIKE 'warns:%'")
+    local out = {}
+    for _, row in ipairs(rows) do
+        local list = navi.json.decode(row.value) or {}
+        if #list > 0 then
+            table.insert(out, { navi.get_username(row.key:match("warns:(.+)")), #list, list[#list].reason })
+        end
+    end
+    if #out == 0 then return { { type = "text", text = "Nobody has a warning." } } end
+    table.sort(out, function(a, b) return a[2] > b[2] end)
+    return { { type = "table", columns = { "User", "Warns", "Latest" }, rows = out } }
+end)

@@ -1,8 +1,26 @@
 use mlua::prelude::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{types::ValueRef, Connection, OptionalExtension};
 use super::util::{json_to_lua, lua_to_json};
+
+fn sql_to_lua<'lua>(lua: &'lua Lua, v: ValueRef<'_>) -> LuaResult<mlua::Value<'lua>> {
+    Ok(match v {
+        ValueRef::Null => mlua::Value::Nil,
+        ValueRef::Integer(i) => mlua::Value::Integer(i),
+        ValueRef::Real(f) => mlua::Value::Number(f),
+        ValueRef::Text(t) | ValueRef::Blob(t) => mlua::Value::String(lua.create_string(t)?),
+    })
+}
+
+fn sql_to_string(v: Option<ValueRef<'_>>) -> String {
+    match v {
+        Some(ValueRef::Integer(i)) => i.to_string(),
+        Some(ValueRef::Real(f)) => f.to_string(),
+        Some(ValueRef::Text(t)) => String::from_utf8_lossy(t).into_owned(),
+        _ => String::new(),
+    }
+}
 
 pub fn register(
     lua: &Lua,
@@ -32,24 +50,23 @@ pub fn register(
             let conn = db_conn_query.lock().unwrap();
 
             let mut stmt = conn.prepare(&sql).map_err(mlua::Error::external)?;
-
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0).unwrap_or_default(),
-                        row.get::<_, String>(1).unwrap_or_default(),
-                    ))
-                })
-                .map_err(mlua::Error::external)?;
+            let names: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
+            let mut rows = stmt.query([]).map_err(mlua::Error::external)?;
 
             let result_table = lua.create_table()?;
-            for (i, row_result) in rows.enumerate() {
-                if let Ok((k, v)) = row_result {
-                    let row_table = lua.create_table()?;
-                    row_table.set("key", k)?;
-                    row_table.set("value", v)?;
-                    result_table.set(i + 1, row_table)?;
+            let mut i = 0;
+            while let Some(row) = rows.next().map_err(mlua::Error::external)? {
+                let row_table = lua.create_table()?;
+                // Every column by name, so aliases like `SUM(..) AS total` work.
+                for (idx, name) in names.iter().enumerate() {
+                    let v = row.get_ref(idx).map_err(mlua::Error::external)?;
+                    row_table.set(name.as_str(), sql_to_lua(lua, v)?)?;
                 }
+                // Columns 0 and 1 are always also available as string `key` / `value`.
+                row_table.set("key", sql_to_string(row.get_ref(0).ok()))?;
+                row_table.set("value", sql_to_string(row.get_ref(1).ok()))?;
+                i += 1;
+                result_table.set(i, row_table)?;
             }
 
             Ok(result_table)
@@ -68,6 +85,16 @@ pub fn register(
             )
             .map_err(mlua::Error::external)?;
             Ok(())
+        })?,
+    )?;
+
+    let db_conn_del = db.clone();
+    navi.set(
+        "_db_delete_raw",
+        lua.create_function(move |_, key: String| {
+            let conn = db_conn_del.lock().unwrap();
+            conn.execute("DELETE FROM kv_store WHERE key = ?1", [key])
+                .map_err(mlua::Error::external)
         })?,
     )?;
 
@@ -110,27 +137,45 @@ pub fn register(
         r#"
         navi.db = {}
 
-        function navi.db.set(key, value)
-            if not string.find(key, ":") then
-                local info = debug.getinfo(2, "S")
-                local source = info and info.short_src or "unknown"
-                local plugin = string.match(source, "([^/\\]+)%.lua$") or "global"
-                key = plugin .. ":" .. key
+        -- Name of the plugin that called into navi.db. Plugin chunks report their
+        -- source as [string "plugins/foo.lua"]. Walk up the stack because a Lua
+        -- tail call (`return navi.db.get(k)`) drops the direct caller's frame.
+        local function calling_plugin()
+            for level = 3, 12 do
+                local info = debug.getinfo(level, "S")
+                if not info then break end
+                local plugin = info.short_src:match("([^/\\\"]+)%.lua")
+                if plugin then return plugin end
             end
-            navi._db_set_raw(key, tostring(value))
+            return "global"
+        end
+
+        local function namespaced(key)
+            if string.find(key, ":", 1, true) then return key, nil end
+            return calling_plugin() .. ":" .. key, "global:" .. key
+        end
+
+        function navi.db.set(key, value)
+            local full = namespaced(key)
+            navi._db_set_raw(full, tostring(value))
         end
 
         function navi.db.get(key)
-            if not string.find(key, ":") then
-                local info = debug.getinfo(2, "S")
-                local source = info and info.short_src or "unknown"
-                local plugin = string.match(source, "([^/\\]+)%.lua$") or "global"
-                key = plugin .. ":" .. key
-            end
-            return navi._db_get_raw(key)
+            local full, legacy = namespaced(key)
+            local value = navi._db_get_raw(full)
+            -- Up to v1.2.0 un-prefixed keys were all stored under "global:".
+            -- Keep reading those until the plugin writes a new value.
+            if value == nil and legacy then value = navi._db_get_raw(legacy) end
+            return value
         end
 
-        -- NEW: Pass the SQL string directly to the raw pipe
+        function navi.db.delete(key)
+            local full, legacy = namespaced(key)
+            navi._db_delete_raw(full)
+            if legacy then navi._db_delete_raw(legacy) end
+        end
+
+        -- Rows have every selected column by name, plus `key`/`value` for columns 1 and 2
         function navi.db.query(sql)
             return navi._db_query_raw(sql)
         end
@@ -138,13 +183,8 @@ pub fn register(
         -- Read all items of a list config field
         -- Keys are stored as config:plugin:key:N in the DB, matching SaveConfig's convention
         function navi.db.get_list(key)
-            if not string.find(key, ":") then
-                local info = debug.getinfo(2, "S")
-                local src = info and info.short_src or "unknown"
-                src = src:match('"([^"]+)"') or src
-                src = src:gsub("plugins[/\\]", "")
-                local plugin = src:match("([^/\\]+)%.lua$") or "global"
-                key = "config:" .. plugin .. ":" .. key
+            if not string.find(key, ":", 1, true) then
+                key = "config:" .. calling_plugin() .. ":" .. key
             end
             local count = tonumber(navi._db_get_raw(key .. ":_count")) or 0
             local result = {}

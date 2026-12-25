@@ -1,877 +1,620 @@
-use crate::types::{ConfigRegistry, ConfigType, LogLevel, SharedDiscordState};
+use super::input::WEB_ROWS;
+use super::state::*;
+use super::Handles;
+use crate::types::{ConfigType, DiscordState, LogLevel, PluginState, WidgetBlock, WidgetView};
+use crate::web::WebStatus;
 use ratatui::{
-    layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
+    widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Sparkline, Wrap},
     Frame,
 };
-use super::state::{AppMode, AppState, ConfigPane, FocusedPanel};
 
-pub fn draw(
-    f: &mut Frame,
-    state: &mut AppState,
-    config_registry: &ConfigRegistry,
-    discord_state: &SharedDiscordState,
+const HIGHLIGHT: Style = Style::new().fg(Color::Black).bg(Color::Yellow).add_modifier(Modifier::BOLD);
+const HINT: Style = Style::new().fg(Color::DarkGray);
+
+pub fn draw(f: &mut Frame, state: &mut AppState, h: &Handles) {
+    let [header, body, footer] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0), Constraint::Length(1)]).areas(f.area());
+    let [sidebar, content] = Layout::horizontal([Constraint::Length(20), Constraint::Min(0)]).areas(body);
+
+    draw_header(f, header, h);
+    draw_sidebar(f, state, sidebar);
+    match state.view {
+        View::Dashboard => draw_dashboard(f, state, content, h),
+        View::Logs => draw_logs(f, state, content),
+        View::Config => draw_config(f, state, content, h),
+        View::Plugins => draw_plugins(f, state, content),
+        View::Web => draw_web(f, state, content, h),
+    }
+    draw_footer(f, state, footer);
+
+    if let Some(picker) = &state.picker {
+        draw_picker(f, picker, content);
+    }
+    if state.show_help {
+        draw_help(f, body);
+    }
+}
+
+fn panel(title: impl Into<String>, focused: bool) -> Block<'static> {
+    let color = if focused { Color::Green } else { Color::DarkGray };
+    Block::bordered().title(format!(" {} ", title.into())).border_style(color)
+}
+
+fn popup(area: Rect, width: u16, height: u16) -> Rect {
+    let (w, h) = (width.min(area.width), height.min(area.height));
+    Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h)
+}
+
+fn duration(secs: u64) -> String {
+    match (secs / 86400, secs / 3600 % 24, secs / 60 % 60) {
+        (0, 0, m) => format!("{}m", m),
+        (0, h, m) => format!("{}h {}m", h, m),
+        (d, h, _) => format!("{}d {}h", d, h),
+    }
+}
+
+fn draw_header(f: &mut Frame, area: Rect, h: &Handles) {
+    let discord = h.admin.discord().lock().unwrap();
+    let (dot, label) = if discord.connected {
+        (Color::Green, format!("Online as {}", discord.bot_name))
+    } else {
+        (Color::Red, "Not connected".to_string())
+    };
+    let mut spans = vec![
+        Span::styled(
+            concat!(" 🤖 Navi Engine v", env!("CARGO_PKG_VERSION"), " "),
+            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
+        ),
+        " ● ".fg(dot),
+        label.fg(dot),
+        format!("  up {}", duration(h.admin.metrics().uptime_secs())).fg(Color::DarkGray),
+    ];
+    drop(discord);
+    if let WebStatus::Running(url) = h.web.status() {
+        spans.push(format!("  🌐 {}", url).fg(Color::Blue));
+    }
+    f.render_widget(Line::from(spans), area);
+}
+
+fn draw_sidebar(f: &mut Frame, state: &AppState, area: Rect) {
+    let [views, actions] =
+        Layout::vertical([Constraint::Length(View::ALL.len() as u16 + 2), Constraint::Min(0)]).areas(area);
+    let row = |key: char, label: &str, cursor: bool, active: bool| {
+        let (mark, style) = match (cursor, active) {
+            (true, _) => (">", Style::new().fg(Color::Black).bg(Color::Green).bold()),
+            (_, true) => ("●", Style::new().fg(Color::Cyan).bold()),
+            _ => (" ", Style::new()),
+        };
+        let key = Span::styled(format!(" {}", key), if cursor { style } else { HINT });
+        ListItem::new(Line::from(vec![format!("{} {:<13}", mark, label).into(), key])).style(style)
+    };
+
+    let focused = state.focus == Focus::Views;
+    let items = View::ALL.iter().enumerate().map(|(i, (view, key, label))| {
+        row(*key, label, focused && i == state.views_cursor, *view == state.view)
+    });
+    f.render_widget(List::new(items).block(panel("Views", focused)), views);
+
+    let focused = state.focus == Focus::Actions;
+    let items = ACTIONS
+        .iter()
+        .enumerate()
+        .map(|(i, (key, label))| row(*key, label, focused && i == state.actions_cursor, false));
+    f.render_widget(List::new(items).block(panel("Actions", focused)), actions);
+}
+
+fn draw_footer(f: &mut Frame, state: &AppState, area: Rect) {
+    if let Some(notice) = &state.notice {
+        return f.render_widget(Line::from(format!(" {}", notice)).yellow(), area);
+    }
+    if let Some(id) = &state.confirm_remove {
+        let ask = format!(" Delete plugins/{}.lua? Its saved data is kept.  y=delete  any other key=cancel", id);
+        return f.render_widget(Line::from(ask).red(), area);
+    }
+    let hint = if let Some(tb) = &state.text_box {
+        match tb.target {
+            Target::LogFilter => "Enter=keep filter  Esc=clear",
+            Target::Console => "Enter=run  ↑=previous  Esc=close",
+            _ => "Enter=save  Esc=cancel",
+        }
+    } else if state.picker.is_some() {
+        "type to search  ↑↓=move  Enter=choose  Esc=cancel"
+    } else if state.focus != Focus::Main {
+        "↑↓=move  Enter=open  Tab=next panel  Esc=back"
+    } else {
+        match (state.view, state.config_pane) {
+            (View::Dashboard, _) => "Tab=menu  ?=help",
+            (View::Logs, _) => "↑↓=scroll  End=newest  /=filter  :=Lua console  ?=help",
+            (View::Config, ConfigPane::Plugins) => "↑↓=move  Enter=open  ?=help",
+            (View::Config, ConfigPane::Fields) => "↑↓=move  Enter=edit  Esc=back",
+            (View::Config, ConfigPane::List) => "n=add  Enter=edit  d=delete  Esc=back",
+            (View::Config, ConfigPane::Item) => "↑↓=move  Enter=edit  s=save  Esc=cancel",
+            (View::Plugins, _) if state.community_tab => "↑↓=move  Enter=install/update  f=refresh list  ←=installed",
+            (View::Plugins, _) => "↑↓=move  Enter=turn on/off  d=delete  →=community plugins",
+            (View::Web, _) => "↑↓=move  Enter=change  ?=help",
+        }
+    };
+    f.render_widget(Line::styled(format!(" {}", hint), HINT), area);
+}
+
+// ---------------------------------------------------------------------- logs
+
+fn log_line<'a>(level: LogLevel, msg: &'a str) -> Line<'a> {
+    let style = Style::new().fg(match level {
+        LogLevel::Error => Color::Red,
+        LogLevel::Warn => Color::Yellow,
+        LogLevel::Info => Color::Cyan,
+    });
+    let mut spans = vec![Span::styled(level.tag(), style), " ".into()];
+    // Highlight a leading "[plugin.lua]" tag
+    match msg.strip_prefix('[').and_then(|m| m.split_once(']')) {
+        Some((tag, rest)) => {
+            spans.push(format!("[{}]", tag).magenta());
+            spans.push(Span::styled(rest, style));
+        }
+        None => spans.push(Span::styled(msg, style)),
+    }
+    Line::from(spans)
+}
+
+fn draw_logs(f: &mut Frame, state: &mut AppState, area: Rect) {
+    let input = state.text_box.as_ref().filter(|t| matches!(t.target, Target::Console | Target::LogFilter));
+    let [log_area, input_area] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(input.is_some() as u16)]).areas(area);
+
+    let want = state.log_filter.to_lowercase();
+    let lines: Vec<Line> = state
+        .logs
+        .iter()
+        .filter(|(_, msg)| msg.to_lowercase().contains(&want))
+        .flat_map(|(level, msg)| {
+            // Lua errors span several lines
+            let mut rest = msg.lines();
+            let first = log_line(*level, rest.next().unwrap_or_default());
+            std::iter::once(first).chain(rest.map(|l| Line::from(format!("    {}", l.trim())).dark_gray()))
+        })
+        .collect();
+    let title = if want.is_empty() { "Navi Logs".into() } else { format!("Navi Logs matching '{}'", want) };
+    let text = Paragraph::new(lines).wrap(Wrap { trim: false });
+
+    let block = panel(title, state.focus == Focus::Main);
+    let inner = block.inner(log_area);
+    let overflow = (text.line_count(inner.width) as u16).saturating_sub(inner.height);
+    state.log_scroll = state.log_scroll.min(overflow);
+    f.render_widget(text.scroll((overflow - state.log_scroll, 0)).block(block), log_area);
+
+    if let Some(tb) = input {
+        let prompt = if tb.target == Target::Console { "lua>" } else { "filter:" };
+        f.render_widget(Line::from(format!("{} {}_", prompt, tb.text)).yellow(), input_area);
+    }
+}
+
+// ----------------------------------------------------------------- dashboard
+
+fn draw_dashboard(f: &mut Frame, state: &AppState, area: Rect, h: &Handles) {
+    let [top, chart, rest] =
+        Layout::vertical([Constraint::Length(5), Constraint::Length(6), Constraint::Min(0)]).areas(area);
+
+    let report = h.admin.report();
+    let total = h.admin.metrics().total();
+    let (guilds, bot_ready) = {
+        let discord = h.admin.discord().lock().unwrap();
+        let names: Vec<String> =
+            discord.guilds.values().map(|g| format!("{} ({} members)", g.name, g.members)).collect();
+        (names.join(", "), h.admin.ready())
+    };
+    let failed: Vec<&str> = report
+        .plugins
+        .iter()
+        .filter(|p| matches!(p.state, PluginState::Failed(_)))
+        .map(|p| p.id.as_str())
+        .collect();
+    let label = |s: &'static str| Span::styled(format!(" {:<10}", s), Color::Yellow);
+    let plugins = if !bot_ready {
+        "waiting for the bot to connect".dark_gray()
+    } else if failed.is_empty() {
+        report.summary().1.green()
+    } else {
+        format!("{} Failed: {}", report.summary().1, failed.join(", ")).red()
+    };
+    let lines = vec![
+        Line::from(vec![label("Server"), if guilds.is_empty() { "-".into() } else { guilds.into() }]),
+        Line::from(vec![label("Plugins"), plugins]),
+        Line::from(vec![
+            label("Activity"),
+            format!("{} messages, {} commands since start", total.messages, total.commands).into(),
+        ]),
+    ];
+    f.render_widget(Paragraph::new(lines).block(panel("Status", false)), top);
+
+    let history: Vec<u64> = h.admin.metrics().history().iter().map(|a| a.messages).collect();
+    let peak = history.iter().max().copied().unwrap_or(0);
+    let block = panel(format!("Messages per minute, last hour (peak {})", peak), false);
+    let width = block.inner(chart).width as usize;
+    // Stretch the 60 minutes over the panel so the newest is at the right edge
+    let bars: Vec<u64> = (0..width).map(|x| history[x * history.len() / width.max(1)]).collect();
+    f.render_widget(Sparkline::default().data(&bars).style(Color::Cyan).block(block), chart);
+
+    if state.widgets.is_empty() {
+        let text = "\n No plugin widgets yet. Plugins add them with navi.register_widget.";
+        return f.render_widget(Paragraph::new(text).style(HINT).block(panel("Widgets", false)), rest);
+    }
+    draw_widgets(f, &state.widgets, rest);
+}
+
+fn widget_lines(widget: &WidgetView, width: usize) -> Vec<Line<'static>> {
+    if let Some(error) = &widget.error {
+        return vec![Line::from(format!(" {}", error)).red()];
+    }
+    let mut lines = Vec::new();
+    for block in &widget.blocks {
+        match block {
+            WidgetBlock::Stat { label, value } => {
+                let gap = width.saturating_sub(label.chars().count() + value.chars().count() + 2);
+                lines.push(Line::from(vec![
+                    format!(" {}{}", label, " ".repeat(gap)).into(),
+                    value.clone().cyan().bold(),
+                ]));
+            }
+            WidgetBlock::Text { text } => lines.extend(text.lines().map(|l| Line::from(format!(" {}", l)))),
+            WidgetBlock::Bar { label, value, max } => {
+                let size = width.saturating_sub(24).clamp(4, 40);
+                let share = if *max > 0.0 { (value / max).clamp(0.0, 1.0) } else { 0.0 };
+                let full = (share * size as f64).round() as usize;
+                lines.push(Line::from(vec![
+                    format!(" {:<14.14} ", label).into(),
+                    "█".repeat(full).cyan(),
+                    "░".repeat(size - full).dark_gray(),
+                    format!(" {}", value).into(),
+                ]));
+            }
+            WidgetBlock::Table { columns, rows } => {
+                let col = |i: usize| {
+                    let cells = rows.iter().filter_map(|r| r.get(i)).chain(columns.get(i));
+                    cells.map(|c| c.chars().count()).max().unwrap_or(0)
+                };
+                let widths: Vec<usize> = (0..columns.len()).map(col).collect();
+                let join = |cells: &[String]| -> String {
+                    let padded = cells.iter().zip(&widths).map(|(c, w)| format!("{:<w$}", c, w = *w));
+                    format!(" {}", padded.collect::<Vec<_>>().join("  "))
+                };
+                lines.push(Line::from(join(columns)).yellow());
+                lines.extend(rows.iter().map(|r| Line::from(join(r))));
+            }
+        }
+    }
+    lines
+}
+
+/// Flow widgets into columns, each one placed in the shortest column.
+fn draw_widgets(f: &mut Frame, widgets: &[WidgetView], area: Rect) {
+    let columns = (area.width / 38).clamp(1, 3);
+    let width = area.width / columns;
+    let mut used = vec![0u16; columns as usize];
+    for widget in widgets {
+        let lines = widget_lines(widget, width.saturating_sub(3) as usize);
+        let col = (0..used.len()).min_by_key(|i| used[*i]).unwrap_or(0);
+        let height = (lines.len() as u16 + 2).min(area.height - used[col]);
+        if height < 3 {
+            continue; // no room left; the web panel shows everything
+        }
+        let spot = Rect::new(area.x + col as u16 * width, area.y + used[col], width, height);
+        f.render_widget(Paragraph::new(lines).block(panel(widget.title.clone(), false)), spot);
+        used[col] += height;
+    }
+}
+
+// -------------------------------------------------------------------- config
+
+/// A stored value the way a person would name it, e.g. "#general".
+fn display_value(kind: ConfigType, value: &str, discord: &DiscordState) -> Span<'static> {
+    let named = |list: &[(String, String)]| list.iter().find(|c| c.0 == value).map(|c| c.1.clone());
+    if value.is_empty() {
+        return "(not set)".dark_gray();
+    }
+    match kind {
+        ConfigType::Channel => match named(&discord.channels) {
+            Some(name) => format!("#{}", name).cyan(),
+            None => format!("{} (unknown channel)", value).red(),
+        },
+        ConfigType::Category => match named(&discord.categories) {
+            Some(name) => name.yellow(),
+            None => format!("{} (unknown category)", value).red(),
+        },
+        ConfigType::Role => match discord.roles.iter().find(|r| r.id == value) {
+            Some(r) if r.color == (0, 0, 0) => format!("@{}", r.name).into(),
+            Some(r) => format!("@{}", r.name).fg(Color::Rgb(r.color.0, r.color.1, r.color.2)),
+            None => format!("{} (unknown role)", value).red(),
+        },
+        ConfigType::Enum => value.to_string().green(),
+        ConfigType::Boolean if value == "true" => "on".green(),
+        ConfigType::Boolean => "off".red(),
+        _ => value.to_string().into(),
+    }
+}
+
+/// Render lines so that the block starting at `selected` stays visible.
+fn draw_scrolled(f: &mut Frame, lines: Vec<Line>, selected: usize, block: Block, area: Rect) {
+    let height = block.inner(area).height as usize;
+    let scroll = (selected + 4).saturating_sub(height).min(selected) as u16;
+    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block), area);
+}
+
+fn setting_lines<'a>(
+    lines: &mut Vec<Line<'a>>,
+    name: &'a str,
+    description: Option<&'a str>,
+    value: Span<'a>,
+    selected: bool,
+    typing: Option<&str>,
 ) {
-    let size = f.area();
-
-    // --- 1. THE GLOBAL HEADER ---
-    let main_chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(0),
-        ].as_ref())
-        .split(size);
-
-    let header = Paragraph::new(Line::from(vec![
-        Span::styled(" 🤖 Navi Engine v1.0 ", Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)),
-        Span::raw(" | "),
-        Span::styled("🟢 System Online", Style::default().fg(Color::Green)),
-    ]));
-    f.render_widget(header, main_chunks[0]);
-
-    // --- 2. SIDEBAR + CONTENT SPLIT ---
-    let body_chunks = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(20), Constraint::Min(0)])
-        .split(main_chunks[1]);
-
-    draw_sidebar(f, state, body_chunks[0]);
-    let content_area = body_chunks[1];
-
-    // --- 3. ROUTE THE MAIN CONTENT ---
-    if state.mode == AppMode::Logs {
-        // --- LOGS VIEW ---
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .margin(1)
-            .constraints([
-                Constraint::Min(1),
-                Constraint::Length(1),
-            ].as_ref())
-            .split(content_area);
-
-        let plugin_style = Style::default().fg(Color::Magenta);
-        let log_lines: Vec<Line> = state.logs.iter().map(|(level, msg)| {
-                let (prefix, style) = match level {
-                    LogLevel::Error => ("[E]", Style::default().fg(Color::Red)),
-                    LogLevel::Warn  => ("[W]", Style::default().fg(Color::Yellow)),
-                    LogLevel::Info  => ("[I]", Style::default().fg(Color::Cyan)),
-                };
-                let spans = if msg.starts_with('[') {
-                    if let Some(close) = msg.find(']') {
-                        let tag  = &msg[..=close];
-                        let rest = msg[close+1..].trim_start();
-                        vec![
-                            Span::styled(prefix, style),
-                            Span::raw(" "),
-                            Span::styled(tag.to_string(), plugin_style),
-                            Span::raw(" "),
-                            Span::styled(rest.to_string(), style),
-                        ]
-                    } else {
-                        vec![Span::styled(prefix, style), Span::raw(" "), Span::styled(msg.clone(), style)]
-                    }
-                } else {
-                    vec![Span::styled(prefix, style), Span::raw(" "), Span::styled(msg.clone(), style)]
-                };
-                Line::from(spans)
-            }).collect();
-
-        let visible_height = chunks[0].height.saturating_sub(2);
-        let max_scroll = (log_lines.len() as u16).saturating_sub(visible_height);
-        state.log_scroll_max = max_scroll;
-        if state.log_auto_scroll { state.log_scroll = max_scroll; }
-        let scroll_offset = state.log_scroll.min(max_scroll);
-
-        let logs_pane = Paragraph::new(log_lines)
-                .block(Block::default()
-                    .title(" Navi Logs ")
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::White))
-                )
-                .wrap(ratatui::widgets::Wrap { trim: true })
-                .scroll((scroll_offset, 0));
-
-        f.render_widget(logs_pane, chunks[0]);
-
-        if state.input_mode {
-            let input_widget = Paragraph::new(format!("> {}_", state.input_buffer))
-                .style(Style::default().fg(Color::Yellow));
-            f.render_widget(input_widget, chunks[1]);
+    let style = if selected { HIGHLIGHT } else { Style::new().fg(Color::Yellow) };
+    lines.push(Line::from(Span::styled(format!(" {} ", name), style)));
+    if let Some(d) = description {
+        lines.push(Line::styled(format!(" {}", d), HINT));
+    }
+    lines.push(match typing {
+        Some(text) if selected => {
+            Line::from(Span::styled(format!(" [ {}_ ]", text), Style::new().fg(Color::White).bg(Color::DarkGray)))
         }
+        _ => Line::from(vec![" [ ".into(), value, " ]".into()]),
+    });
+    lines.push(Line::default());
+}
 
-    } else if state.mode == AppMode::Config {
-        // --- CONFIG VIEW ---
-        let view_chunks = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Min(0), Constraint::Length(1)])
-                .split(content_area);
+fn draw_config(f: &mut Frame, state: &mut AppState, area: Rect, h: &Handles) {
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(70)]).areas(area);
+    let focused = state.focus == Focus::Main;
+    let names = plugin_names(h.admin.registry());
+    if names.is_empty() {
+        let text = "\n No settings yet. They appear once plugins have loaded.";
+        return f.render_widget(Paragraph::new(text).style(HINT).block(panel("Settings", focused)), area);
+    }
+    // Plugins can disappear on reload
+    state.plugin_index = state.plugin_index.min(names.len() - 1);
+    let plugin = &names[state.plugin_index];
 
-        let chunks = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
-                .split(view_chunks[0]);
+    let mut list = ListState::default().with_selected(Some(state.plugin_index));
+    let items = List::new(names.iter().map(|n| n.as_str()))
+        .highlight_symbol("> ")
+        .highlight_style(Style::new().fg(Color::Green).bold())
+        .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
+        .block(panel("Plugins", focused && state.config_pane == ConfigPane::Plugins));
+    f.render_stateful_widget(items, left, &mut list);
 
-        let registry = config_registry.lock().unwrap();
-        let mut plugin_names: Vec<String> = registry.keys().cloned().collect();
-        plugin_names.sort();
+    let registry = h.admin.registry().lock().unwrap();
+    let Some(schema) = registry.get(plugin) else { return };
+    state.field_index = state.field_index.min(schema.fields.len().saturating_sub(1));
+    let discord = h.admin.discord().lock().unwrap();
+    let typing = state.text_box.as_ref().map(|t| t.text.as_str());
+    let mut lines = vec![Line::default()];
+    let mut selected_line = 0;
 
-        if plugin_names.is_empty() {
-            let empty_msg = Paragraph::new("No plugins have registered configs yet.\nPress 'l' to return to logs.")
-                .block(Block::default().title("⚙️ Settings").borders(Borders::ALL));
-            f.render_widget(empty_msg, chunks[0]);
-            return;
-        }
-
-        if state.selected_plugin_index >= plugin_names.len() {
-            state.selected_plugin_index = plugin_names.len().saturating_sub(1);
-        }
-
-        // Left Pane: Plugin List
-        let items: Vec<ListItem> = plugin_names.iter().enumerate().map(|(i, name)| {
-                if i == state.selected_plugin_index {
-                    ListItem::new(format!("> {}", name)).style(Style::default().fg(Color::Green).add_modifier(Modifier::BOLD))
-                } else {
-                    ListItem::new(format!("  {}", name))
-                }
-            }).collect();
-
-        let left_border_style = if state.config_pane == ConfigPane::PluginList {
-            Style::default().fg(Color::Green)
-        } else {
-            Style::default()
-        };
-
-        let left_pane = List::new(items)
-                .block(Block::default()
-                    .title(" 🔌 Plugins (Up/Down) ")
-                    .borders(Borders::ALL)
-                    .border_style(left_border_style)
-                );
-            f.render_widget(left_pane, chunks[0]);
-
-        // Right Pane: Config Fields / List Manager / Item Editor
-        let active_plugin = &plugin_names[state.selected_plugin_index];
-        if let Some(schema) = registry.get(active_plugin) {
-            if state.selected_field_index >= schema.fields.len() {
-                state.selected_field_index = schema.fields.len().saturating_sub(1);
+    let open_list = schema.fields.get(state.field_index).filter(|f| f.field_type == ConfigType::List);
+    match (state.config_pane, open_list) {
+        (ConfigPane::List, Some(field)) => {
+            state.list_index = state.list_index.min(field.list_items.len().saturating_sub(1));
+            if field.list_items.is_empty() {
+                lines.push(Line::styled(" Nothing here yet. Press n to add an item.", HINT));
             }
-
-            if state.config_pane == ConfigPane::ListManager {
-                if let Some(list_field) = schema.fields.get(state.selected_field_index) {
-                    if !list_field.list_items.is_empty()
-                        && state.selected_list_item_index >= list_field.list_items.len()
-                    {
-                        state.selected_list_item_index =
-                            list_field.list_items.len().saturating_sub(1);
-                    }
-
-                    let mut text = vec![Line::from("")];
-
-                    if list_field.list_items.is_empty() {
-                        text.push(Line::from(Span::styled(
-                            "  (no items yet — press 'n' to add one)",
-                            Style::default().fg(Color::DarkGray),
-                        )));
-                    } else {
-                        for (i, item) in list_field.list_items.iter().enumerate() {
-                            let summary: String = list_field
-                                .item_schema
-                                .iter()
-                                .map(|s| {
-                                    format!(
-                                        "{}={}",
-                                        s.key,
-                                        item.get(&s.key).map(|v| v.as_str()).unwrap_or("")
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                                .join("  ");
-
-                            let line = if i == state.selected_list_item_index {
-                                Line::from(Span::styled(
-                                    format!(" > #{} {}", i + 1, summary),
-                                    Style::default()
-                                        .fg(Color::Black)
-                                        .bg(Color::Yellow)
-                                        .add_modifier(Modifier::BOLD),
-                                ))
-                            } else {
-                                Line::from(format!("   #{} {}", i + 1, summary))
-                            };
-                            text.push(line);
-                        }
-                    }
-
-                    text.push(Line::from(""));
-                    text.push(Line::from(Span::styled(
-                        "n=add  d=delete  Enter=edit  Esc=back",
-                        Style::default().fg(Color::DarkGray),
-                    )));
-
-                    let right_pane = Paragraph::new(text).block(
-                        Block::default()
-                            .title(format!(
-                                " {} ({} items) ",
-                                list_field.name,
-                                list_field.list_items.len()
-                            ))
-                            .borders(Borders::ALL)
-                            .border_style(Style::default().fg(Color::Green)),
-                    );
-                    f.render_widget(right_pane, chunks[1]);
+            for (i, item) in field.list_items.iter().enumerate() {
+                let mut spans = vec![Span::from(format!(" #{} ", i + 1))];
+                for sub in &field.item_schema {
+                    let value = item.get(&sub.key).map(String::as_str).unwrap_or("");
+                    spans.push(format!(" {}: ", sub.name).dark_gray());
+                    spans.push(display_value(sub.field_type, value, &discord));
                 }
-            } else if state.config_pane == ConfigPane::ItemEditor {
-                if let Some(list_field) = schema.fields.get(state.selected_field_index) {
-                    if !list_field.item_schema.is_empty()
-                        && state.item_edit_field_index >= list_field.item_schema.len()
-                    {
-                        state.item_edit_field_index =
-                            list_field.item_schema.len().saturating_sub(1);
-                    }
-
-                    let title = match state.item_editing_index {
-                        Some(i) => format!(" Editing item #{} ", i + 1),
-                        None => " New Item ".to_string(),
-                    };
-
-                    let mut text = vec![Line::from("")];
-
-                    for (i, sub_field) in list_field.item_schema.iter().enumerate() {
-                        let name_style = if i == state.item_edit_field_index {
-                            Style::default().fg(Color::Black).bg(Color::Yellow)
-                        } else {
-                            Style::default().fg(Color::Yellow)
-                        };
-
-                        text.push(Line::from(Span::styled(&sub_field.name, name_style)));
-
-                        let current_val = state.item_edit_buffer
-                            .get(&sub_field.key)
-                            .cloned()
-                            .unwrap_or_default();
-
-                        if state.item_subfield_editing && i == state.item_edit_field_index {
-                            text.push(Line::from(Span::styled(
-                                format!(" [ {}_ ]", state.item_subfield_buffer),
-                                Style::default().fg(Color::White).bg(Color::DarkGray),
-                            )));
-                        } else {
-                            match sub_field.field_type {
-                                ConfigType::Enum => {
-                                    let display = if current_val.is_empty() { "(not set)".to_string() } else { current_val.clone() };
-                                    text.push(Line::from(Span::styled(
-                                        format!(" [ {} ]", display),
-                                        Style::default().fg(Color::Green),
-                                    )));
-                                }
-                                _ => { text.push(Line::from(format!(" [ {} ]", current_val))); }
-                            }
-                        }
-
-                        text.push(Line::from(""));
-                    }
-
-                    text.push(Line::from(Span::styled(
-                        "s=save  Esc=cancel",
-                        Style::default().fg(Color::DarkGray),
-                    )));
-
-                    let right_pane = Paragraph::new(text).block(
-                        Block::default()
-                            .title(title)
-                            .borders(Borders::ALL)
-                            .border_style(Style::default().fg(Color::Cyan)),
-                    );
-                    f.render_widget(right_pane, chunks[1]);
-
-                    // Item sub-field dropdown popup
-                    if state.item_dropdown_open {
-                        let v_chunks = Layout::default()
-                            .direction(Direction::Vertical)
-                            .constraints([
-                                Constraint::Percentage(20),
-                                Constraint::Percentage(60),
-                                Constraint::Percentage(20),
-                            ])
-                            .split(chunks[1]);
-                        let popup_area = Layout::default()
-                            .direction(Direction::Horizontal)
-                            .constraints([
-                                Constraint::Percentage(10),
-                                Constraint::Percentage(80),
-                                Constraint::Percentage(10),
-                            ])
-                            .split(v_chunks[1])[1];
-
-                        f.render_widget(Clear, popup_area);
-
-                        let sub_enum_options = list_field.item_schema
-                            .get(state.item_edit_field_index)
-                            .map(|s| s.enum_options.clone())
-                            .unwrap_or_default();
-                        let ds = discord_state.lock().unwrap();
-                        let sub_field_type = list_field
-                            .item_schema
-                            .get(state.item_edit_field_index)
-                            .map(|s| s.field_type.clone())
-                            .unwrap_or(ConfigType::String);
-
-                        let (list_title, list_len) = match sub_field_type {
-                            ConfigType::Channel => {
-                                (" 📚 Select Channel ", ds.channels.len())
-                            }
-                            ConfigType::Category => {
-                                (" 📁 Select Category ", ds.categories.len())
-                            }
-                            ConfigType::Role => (" 🎭 Select Role ", ds.roles.len()),
-                            ConfigType::Enum => (" 📋 Select Option ", sub_enum_options.len()),
-                            _ => (" Select ", 0),
-                        };
-
-                        let safe_idx =
-                            state.item_dropdown_index.min(list_len.saturating_sub(1));
-
-                        let popup_items: Vec<ListItem> = match sub_field_type {
-                            ConfigType::Channel => ds
-                                .channels
-                                .iter()
-                                .enumerate()
-                                .map(|(i, (id, name))| {
-                                    if i == safe_idx {
-                                        ListItem::new(format!("> #{} ({})", name, id))
-                                            .style(Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD))
-                                    } else {
-                                        ListItem::new(format!("  #{}", name))
-                                    }
-                                })
-                                .collect(),
-                            ConfigType::Category => ds
-                                .categories
-                                .iter()
-                                .enumerate()
-                                .map(|(i, (id, name))| {
-                                    if i == safe_idx {
-                                        ListItem::new(format!("> 📁 {} ({})", name, id))
-                                            .style(Style::default().fg(Color::Black).bg(Color::Yellow).add_modifier(Modifier::BOLD))
-                                    } else {
-                                        ListItem::new(format!("  📁 {}", name))
-                                    }
-                                })
-                                .collect(),
-                            ConfigType::Role => ds
-                                .roles
-                                .iter()
-                                .enumerate()
-                                .map(|(i, role)| {
-                                    let dc = if role.color == (0, 0, 0) {
-                                        Color::White
-                                    } else {
-                                        Color::Rgb(role.color.0, role.color.1, role.color.2)
-                                    };
-                                    let mut style = Style::default().fg(dc);
-                                    if i == safe_idx {
-                                        style = style.bg(Color::DarkGray).add_modifier(Modifier::BOLD);
-                                        ListItem::new(format!("> @{} ({})", role.name, role.id)).style(style)
-                                    } else {
-                                        ListItem::new(format!("  @{}", role.name)).style(style)
-                                    }
-                                })
-                                .collect(),
-                            ConfigType::Enum => sub_enum_options.iter().enumerate().map(|(i, opt)| {
-                                if i == safe_idx {
-                                    ListItem::new(format!("> {}", opt))
-                                        .style(Style::default().fg(Color::Black).bg(Color::Green).add_modifier(Modifier::BOLD))
-                                } else {
-                                    ListItem::new(format!("  {}", opt))
-                                }
-                            }).collect(),
-                            _ => vec![],
-                        };
-
-                        let list = List::new(popup_items).block(
-                            Block::default()
-                                .title(format!("{} (Up/Down/Enter) ", list_title))
-                                .borders(Borders::ALL)
-                                .border_style(Style::default().fg(Color::Cyan)),
-                        );
-                        f.render_widget(list, popup_area);
-                    }
+                let mut line = Line::from(spans);
+                if i == state.list_index {
+                    selected_line = lines.len();
+                    line.spans.iter_mut().for_each(|s| s.style = HIGHLIGHT);
                 }
-            } else {
-                // --- FIELD LIST RENDERING ---
-                let mut text = vec![
-                    Line::from(Span::styled(
-                        format!("Configuration for: {}", active_plugin),
-                        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-                    )),
-                    Line::from(""),
-                ];
-
-                let ds = discord_state.lock().unwrap();
-
-                for (i, field) in schema.fields.iter().enumerate() {
-                    let name_style = if state.config_pane == ConfigPane::FieldList
-                        && i == state.selected_field_index
-                    {
-                        Style::default().fg(Color::Black).bg(Color::Yellow)
-                    } else {
-                        Style::default().fg(Color::Yellow)
-                    };
-
-                    text.push(Line::from(Span::styled(&field.name, name_style)));
-                    text.push(Line::from(Span::styled(
-                        &field.description,
-                        Style::default().fg(Color::DarkGray),
-                    )));
-
-                    if field.field_type == ConfigType::List {
-                        text.push(Line::from(format!(
-                            " [ {} items ]",
-                            field.list_items.len()
-                        )));
-                    } else if state.is_editing && i == state.selected_field_index {
-                        text.push(Line::from(Span::styled(
-                            format!(" [ {}_ ]", state.edit_buffer),
-                            Style::default().fg(Color::White).bg(Color::DarkGray),
-                        )));
-                    } else {
-                        match field.field_type {
-                            ConfigType::Channel => {
-                                let display = ds.channels.iter()
-                                    .find(|(id, _)| id == &field.default_value)
-                                    .map(|(_, name)| format!("#{}", name))
-                                    .unwrap_or_else(|| if field.default_value.is_empty() {
-                                        "(not set)".to_string()
-                                    } else {
-                                        field.default_value.clone()
-                                    });
-                                text.push(Line::from(Span::styled(
-                                    format!(" [ {} ]", display),
-                                    Style::default().fg(Color::Cyan),
-                                )));
-                            }
-                            ConfigType::Category => {
-                                let display = ds.categories.iter()
-                                    .find(|(id, _)| id == &field.default_value)
-                                    .map(|(_, name)| name.clone())
-                                    .unwrap_or_else(|| if field.default_value.is_empty() {
-                                        "(not set)".to_string()
-                                    } else {
-                                        field.default_value.clone()
-                                    });
-                                text.push(Line::from(Span::styled(
-                                    format!(" [ {} ]", display),
-                                    Style::default().fg(Color::Yellow),
-                                )));
-                            }
-                            ConfigType::Role => {
-                                let (display, color) = ds.roles.iter()
-                                    .find(|r| r.id == field.default_value)
-                                    .map(|r| {
-                                        let c = if r.color == (0, 0, 0) {
-                                            Color::White
-                                        } else {
-                                            Color::Rgb(r.color.0, r.color.1, r.color.2)
-                                        };
-                                        (format!("@{}", r.name), c)
-                                    })
-                                    .unwrap_or_else(|| {
-                                        let label = if field.default_value.is_empty() {
-                                            "(not set)".to_string()
-                                        } else {
-                                            field.default_value.clone()
-                                        };
-                                        (label, Color::White)
-                                    });
-                                text.push(Line::from(Span::styled(
-                                    format!(" [ {} ]", display),
-                                    Style::default().fg(color),
-                                )));
-                            }
-                            ConfigType::Enum => {
-                                let display = if field.default_value.is_empty() {
-                                    "(not set)".to_string()
-                                } else {
-                                    field.default_value.clone()
-                                };
-                                text.push(Line::from(Span::styled(
-                                    format!(" [ {} ]", display),
-                                    Style::default().fg(Color::Green),
-                                )));
-                            }
-                            _ => {
-                                text.push(Line::from(format!(" [ {} ]", field.default_value)));
-                            }
-                        }
-                    }
-
-                    text.push(Line::from(""));
-                }
-                drop(ds);
-
-                text.push(Line::from(Span::styled(
-                    "Press 'l' to return to logs.",
-                    Style::default().fg(Color::DarkGray),
-                )));
-
-                let right_pane = Paragraph::new(text).block(
-                    Block::default()
-                        .title(if state.config_pane == ConfigPane::FieldList {
-                            "⚙️ Settings (Editing)"
-                        } else {
-                            "⚙️ Settings"
-                        })
-                        .borders(Borders::ALL)
-                        .border_style(if state.config_pane == ConfigPane::FieldList {
-                            Style::default().fg(Color::Green)
-                        } else {
-                            Style::default()
-                        }),
-                );
-                f.render_widget(right_pane, chunks[1]);
-
-                // --- DROPDOWN POPUP OVERLAY ---
-                if state.is_dropdown_open {
-                    let v_chunks = Layout::default()
-                        .direction(Direction::Vertical)
-                        .constraints([
-                            Constraint::Percentage(20),
-                            Constraint::Percentage(60),
-                            Constraint::Percentage(20),
-                        ])
-                        .split(chunks[1]);
-                    let popup_area = Layout::default()
-                        .direction(Direction::Horizontal)
-                        .constraints([
-                            Constraint::Percentage(10),
-                            Constraint::Percentage(80),
-                            Constraint::Percentage(10),
-                        ])
-                        .split(v_chunks[1])[1];
-
-                    f.render_widget(Clear, popup_area);
-
-                    let active_enum_options = schema.fields[state.selected_field_index].enum_options.clone();
-                    let ds = discord_state.lock().unwrap();
-                    let active_field_type =
-                        schema.fields[state.selected_field_index].field_type.clone();
-
-                    let (list_title, list_len) = match active_field_type {
-                        ConfigType::Channel => {
-                            (" 📚 Select Channel ", ds.channels.len())
-                        }
-                        ConfigType::Category => {
-                            (" 📁 Select Category ", ds.categories.len())
-                        }
-                        ConfigType::Role => (" 🎭 Select Role ", ds.roles.len()),
-                        ConfigType::Enum => (" 📋 Select Option ", active_enum_options.len()),
-                        _ => (" Select ", 0),
-                    };
-
-                    let safe_index =
-                        state.dropdown_selected_index.min(list_len.saturating_sub(1));
-
-                    let items: Vec<ListItem> = match active_field_type {
-                        ConfigType::Channel => ds
-                            .channels
-                            .iter()
-                            .enumerate()
-                            .map(|(i, (id, name))| {
-                                if i == safe_index {
-                                    ListItem::new(format!("> #{} ({})", name, id)).style(
-                                        Style::default()
-                                            .fg(Color::Black)
-                                            .bg(Color::Cyan)
-                                            .add_modifier(Modifier::BOLD),
-                                    )
-                                } else {
-                                    ListItem::new(format!("  #{}", name))
-                                }
-                            })
-                            .collect(),
-                        ConfigType::Category => ds
-                            .categories
-                            .iter()
-                            .enumerate()
-                            .map(|(i, (id, name))| {
-                                if i == safe_index {
-                                    ListItem::new(format!("> 📁 {} ({})", name, id))
-                                        .style(
-                                            Style::default()
-                                                .fg(Color::Black)
-                                                .bg(Color::Yellow)
-                                                .add_modifier(Modifier::BOLD),
-                                        )
-                                } else {
-                                    ListItem::new(format!("  📁 {}", name))
-                                }
-                            })
-                            .collect(),
-                        ConfigType::Role => ds
-                            .roles
-                            .iter()
-                            .enumerate()
-                            .map(|(i, role)| {
-                                let display_color = if role.color == (0, 0, 0) {
-                                    Color::White
-                                } else {
-                                    Color::Rgb(role.color.0, role.color.1, role.color.2)
-                                };
-
-                                let mut style = Style::default().fg(display_color);
-                                if i == safe_index {
-                                    style = style
-                                        .bg(Color::DarkGray)
-                                        .add_modifier(Modifier::BOLD);
-                                    ListItem::new(format!(
-                                        "> @{} ({})",
-                                        role.name, role.id
-                                    ))
-                                    .style(style)
-                                } else {
-                                    ListItem::new(format!("  @{}", role.name)).style(style)
-                                }
-                            })
-                            .collect(),
-                        ConfigType::Enum => active_enum_options.iter().enumerate().map(|(i, opt)| {
-                            if i == safe_index {
-                                ListItem::new(format!("> {}", opt))
-                                    .style(Style::default().fg(Color::Black).bg(Color::Green).add_modifier(Modifier::BOLD))
-                            } else {
-                                ListItem::new(format!("  {}", opt))
-                            }
-                        }).collect(),
-                        _ => vec![],
-                    };
-
-                    let list = List::new(items).block(
-                        Block::default()
-                            .title(format!("{} (Up/Down/Enter) ", list_title))
-                            .borders(Borders::ALL)
-                            .border_style(Style::default().fg(Color::Cyan)),
-                    );
-                    f.render_widget(list, popup_area);
-                }
+                lines.push(line);
             }
+            let title = format!("{} ({})", field.name, field.list_items.len());
+            draw_scrolled(f, lines, selected_line, panel(title, focused), right);
         }
-
-        // --- CONTEXT HINT (only shown during active editing) ---
-        let hint = if state.item_dropdown_open || state.is_dropdown_open {
-            Some("Up/Down to scroll | Enter to confirm | Esc to cancel")
-        } else if state.item_subfield_editing || state.is_editing {
-            Some("Enter to save | Esc to cancel")
-        } else {
-            None
-        };
-        if let Some(text) = hint {
-            f.render_widget(
-                Paragraph::new(text).style(Style::default().fg(Color::DarkGray)),
-                view_chunks[1],
-            );
-        }
-    } else if state.mode == AppMode::PluginBrowser {
-        // --- PLUGIN BROWSER VIEW ---
-        if state.plugin_browser_loading {
-            let loading = Paragraph::new("Fetching plugin list…")
-                .style(Style::default().fg(Color::Yellow))
-                .block(Block::default().title(" Plugin Browser ").borders(Borders::ALL));
-            f.render_widget(loading, content_area);
-        } else {
-            let chunks = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Percentage(35), Constraint::Percentage(65)])
-                .split(content_area);
-
-            // Read installed versions from the sidecar written by download_plugin.
-            // Format: { "plugin_id": "1.0.0", ... }
-            let installed: std::collections::HashMap<String, String> =
-                std::fs::read_to_string("plugins/.versions.json")
-                    .ok()
-                    .and_then(|s| serde_json::from_str(&s).ok())
-                    .unwrap_or_default();
-
-            // Left pane: plugin list
-            let safe_idx = if state.plugin_browser_entries.is_empty() {
-                0
-            } else {
-                state.plugin_browser_index.min(state.plugin_browser_entries.len() - 1)
+        (ConfigPane::Item, Some(field)) => {
+            for (i, sub) in field.item_schema.iter().enumerate() {
+                let selected = i == state.item.cursor;
+                if selected {
+                    selected_line = lines.len();
+                }
+                let value = state.item.values.get(&sub.key).map(String::as_str).unwrap_or("");
+                let value = display_value(sub.field_type, value, &discord);
+                setting_lines(&mut lines, &sub.name, None, value, selected, typing);
+            }
+            let title = match state.item.index {
+                Some(i) => format!("{}: item #{}", field.name, i + 1),
+                None => format!("{}: new item", field.name),
             };
-
-            let list_items: Vec<ListItem> = if state.plugin_browser_entries.is_empty() {
-                vec![ListItem::new("  (no plugins — press 'f' to fetch)").style(Style::default().fg(Color::DarkGray))]
-            } else {
-                state.plugin_browser_entries.iter().enumerate().map(|(i, entry)| {
-                    let local_ver = installed.get(&entry.id);
-                    let needs_update = local_ver
-                        .map(|v| !v.is_empty() && v != entry.version.as_str())
-                        .unwrap_or(false);
-                    let is_installed = local_ver.is_some();
-
-                    let badge = if needs_update {
-                        " [UPDATE]".to_string()
-                    } else if is_installed {
-                        " [INSTALLED]".to_string()
-                    } else {
-                        String::new()
-                    };
-
-                    let prefix = if i == safe_idx { "> " } else { "  " };
-                    let label = format!("{}{}{}", prefix, entry.name, badge);
-
-                    let style = if i == safe_idx {
-                        Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
-                    } else if needs_update {
-                        Style::default().fg(Color::Yellow)
-                    } else if is_installed {
-                        Style::default().fg(Color::Green)
-                    } else {
-                        Style::default()
-                    };
-                    ListItem::new(label).style(style)
-                }).collect()
-            };
-
-            let left_pane = List::new(list_items)
-                .block(Block::default().title(" 🔌 Community Plugins (Up/Down) ").borders(Borders::ALL).border_style(Style::default().fg(Color::Cyan)));
-            f.render_widget(left_pane, chunks[0]);
-
-            // Right pane: details of selected plugin
-            let mut detail_lines = vec![Line::from("")];
-            if let Some(entry) = state.plugin_browser_entries.get(safe_idx) {
-                let local_ver = installed.get(&entry.id);
-                let needs_update = local_ver
-                    .map(|v| !v.is_empty() && v != entry.version.as_str())
-                    .unwrap_or(false);
-                let is_installed = local_ver.is_some();
-
-                detail_lines.push(Line::from(Span::styled(
-                    format!("  {}", entry.name),
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-                )));
-
-                // Version line — show installed vs available when they differ
-                let version_line = if needs_update {
-                    let lv = local_ver.map(|s| s.as_str()).unwrap_or("?");
-                    Line::from(vec![
-                        Span::styled(format!("  v{}  ", lv), Style::default().fg(Color::DarkGray)),
-                        Span::styled("→ ", Style::default().fg(Color::Yellow)),
-                        Span::styled(format!("v{}  ", entry.version), Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-                        Span::styled(format!("by {}", entry.author), Style::default().fg(Color::DarkGray)),
-                    ])
+            draw_scrolled(f, lines, selected_line, panel(title, focused), right);
+        }
+        _ => {
+            let active = state.config_pane != ConfigPane::Plugins;
+            for (i, field) in schema.fields.iter().enumerate() {
+                let selected = active && i == state.field_index;
+                if selected {
+                    selected_line = lines.len();
+                }
+                let value = if field.field_type == ConfigType::List {
+                    format!("{} items", field.list_items.len()).into()
                 } else {
-                    Line::from(Span::styled(
-                        format!("  v{}  by {}", entry.version, entry.author),
-                        Style::default().fg(Color::DarkGray),
-                    ))
+                    display_value(field.field_type, &field.default_value, &discord)
                 };
-                detail_lines.push(version_line);
-                detail_lines.push(Line::from(""));
-
-                detail_lines.push(Line::from(Span::styled(
-                    format!("  {}", entry.description),
-                    Style::default().fg(Color::White),
-                )));
-                detail_lines.push(Line::from(""));
-
-                if !entry.tags.is_empty() {
-                    detail_lines.push(Line::from(Span::styled(
-                        format!("  Tags: {}", entry.tags.join(", ")),
-                        Style::default().fg(Color::Yellow),
-                    )));
-                    detail_lines.push(Line::from(""));
-                }
-
-                if needs_update {
-                    detail_lines.push(Line::from(Span::styled(
-                        "  [UPDATE AVAILABLE] — press Enter to update",
-                        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-                    )));
-                } else if is_installed {
-                    detail_lines.push(Line::from(Span::styled(
-                        "  [INSTALLED]",
-                        Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
-                    )));
-                }
-
-                if !state.plugin_browser_status.is_empty() {
-                    detail_lines.push(Line::from(""));
-                    detail_lines.push(Line::from(Span::styled(
-                        format!("  {}", state.plugin_browser_status),
-                        Style::default().fg(Color::Yellow),
-                    )));
-                }
-            } else {
-                detail_lines.push(Line::from(Span::styled(
-                    "  Press 'f' to fetch the plugin list.",
-                    Style::default().fg(Color::DarkGray),
-                )));
+                setting_lines(&mut lines, &field.name, Some(&field.description), value, selected, typing);
             }
-
-            let right_pane = Paragraph::new(detail_lines)
-                .block(Block::default().title(" Plugin Details ").borders(Borders::ALL).border_style(Style::default().fg(Color::White)));
-            f.render_widget(right_pane, chunks[1]);
+            draw_scrolled(f, lines, selected_line, panel(format!("⚙ {}", plugin), focused && active), right);
         }
     }
 }
 
-fn draw_sidebar(f: &mut Frame, state: &AppState, area: Rect) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(5), Constraint::Min(0)])
-        .split(area);
-
-    // --- VIEWS PANEL ---
-    let views_focused = state.focused_panel == FocusedPanel::Views;
-    let active_view_idx = match state.mode {
-        AppMode::Logs => 0,
-        AppMode::Config => 1,
-        AppMode::PluginBrowser => 2,
+fn draw_picker(f: &mut Frame, picker: &Picker, area: Rect) {
+    let area = popup(area, 50, 20);
+    f.render_widget(Clear, area);
+    let visible = picker.visible();
+    let items = visible.iter().map(|c| {
+        let color = c.color.map_or(Color::Reset, |(r, g, b)| Color::Rgb(r, g, b));
+        ListItem::new(format!(" {}", c.label)).style(color)
+    });
+    let title = if picker.filter.is_empty() {
+        format!("{} (type to search)", picker.title)
+    } else {
+        format!("{}: {}_", picker.title, picker.filter)
     };
-    let view_labels = ["Logs", "Config", "Plugins"];
-    let view_items: Vec<ListItem> = view_labels.iter().enumerate().map(|(i, label)| {
-        let is_cursor = views_focused && i == state.sidebar_views_cursor;
-        let is_active = i == active_view_idx;
-        if is_cursor {
-            ListItem::new(format!("> {}", label))
-                .style(Style::default().fg(Color::Black).bg(Color::Green).add_modifier(Modifier::BOLD))
-        } else if is_active {
-            ListItem::new(format!("● {}", label))
-                .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))
-        } else {
-            ListItem::new(format!("  {}", label))
-        }
-    }).collect();
-
-    let views_panel = List::new(view_items).block(
-        Block::default()
-            .title(" Views ")
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(if views_focused { Color::Green } else { Color::DarkGray })),
+    let mut selected = ListState::default().with_selected(Some(picker.index));
+    f.render_stateful_widget(
+        List::new(items).highlight_style(HIGHLIGHT).block(panel(title, true)),
+        area,
+        &mut selected,
     );
-    f.render_widget(views_panel, chunks[0]);
+}
 
-    // --- ACTIONS PANEL ---
-    let actions_focused = state.focused_panel == FocusedPanel::Actions;
-    let action_labels = ["Reload", "Sync Cmds", "Refresh", "Update", "Quit"];
-    let action_items: Vec<ListItem> = action_labels.iter().enumerate().map(|(i, label)| {
-        let is_cursor = actions_focused && i == state.sidebar_actions_cursor;
-        if is_cursor {
-            ListItem::new(format!("> {}", label))
-                .style(Style::default().fg(Color::Black).bg(Color::Green).add_modifier(Modifier::BOLD))
-        } else {
-            ListItem::new(format!("  {}", label))
-        }
-    }).collect();
+// ------------------------------------------------------------------- plugins
 
-    let actions_panel = List::new(action_items).block(
-        Block::default()
-            .title(" Actions ")
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(if actions_focused { Color::Green } else { Color::DarkGray })),
+fn draw_plugins(f: &mut Frame, state: &mut AppState, area: Rect) {
+    let [tabs, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+    let tab = |label: &'static str, on: bool| {
+        Span::styled(label, if on { Style::new().fg(Color::Black).bg(Color::Cyan).bold() } else { HINT })
+    };
+    f.render_widget(
+        Line::from(vec![
+            " ".into(),
+            tab(" Installed ", !state.community_tab),
+            " ".into(),
+            tab(" Community ", state.community_tab),
+        ]),
+        tabs,
     );
-    f.render_widget(actions_panel, chunks[1]);
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(body);
+    let focused = state.focus == Focus::Main;
+    let mut details = vec![Line::default()];
+
+    let (items, index): (Vec<ListItem>, usize) = if state.community_tab {
+        state.catalog_index = state.catalog_index.min(state.catalog.len().saturating_sub(1));
+        let installed = |id: &str| state.installed.iter().find(|p| p.id == id);
+        let badge = |entry: &crate::types::PluginEntry| match installed(&entry.id) {
+            None => ("", Color::Reset),
+            Some(p) if p.version.as_ref().is_some_and(|v| *v != entry.version) => ("[UPDATE]", Color::Yellow),
+            Some(_) => ("[INSTALLED]", Color::Green),
+        };
+        if let Some(e) = state.catalog.get(state.catalog_index) {
+            details.push(Line::from(format!(" {}", e.name)).cyan().bold());
+            details.push(Line::styled(format!(" v{} by {}", e.version, e.author), HINT));
+            details.push(Line::default());
+            details.push(Line::from(format!(" {}", e.description)));
+            if !e.tags.is_empty() {
+                details.push(Line::default());
+                details.push(Line::from(format!(" Tags: {}", e.tags.join(", "))).yellow());
+            }
+            let (text, color) = badge(e);
+            details.push(Line::default());
+            details.push(Line::from(format!(" {}", text)).fg(color));
+        }
+        details.push(Line::default());
+        details.push(Line::from(format!(" {}", state.catalog_status)).yellow());
+        let items = state.catalog.iter().map(|e| {
+            let (text, color) = badge(e);
+            ListItem::new(format!("{} {}", e.name, text)).style(color)
+        });
+        (items.collect(), state.catalog_index)
+    } else {
+        state.installed_index = state.installed_index.min(state.installed.len().saturating_sub(1));
+        let look = |s: &str| match s {
+            "loaded" => ("●", Color::Green),
+            "failed" => ("✗", Color::Red),
+            "disabled" => ("○", Color::DarkGray),
+            _ => ("…", Color::Yellow),
+        };
+        if let Some(p) = state.installed.get(state.installed_index) {
+            let (_, color) = look(p.state);
+            details.push(Line::from(format!(" {}", p.id)).cyan().bold());
+            details.push(Line::from(format!(" {}", p.state)).fg(color));
+            details.push(Line::default());
+            details.push(Line::from(format!(" {} slash commands", p.commands)));
+            if let Some(v) = &p.version {
+                details.push(Line::from(format!(" v{} from the community list", v)));
+            }
+            if let Some(error) = &p.error {
+                details.push(Line::default());
+                details.push(Line::from(format!(" {}", error.replace('\n', " "))).red());
+            }
+        }
+        let items = state.installed.iter().map(|p| {
+            let (mark, color) = look(p.state);
+            ListItem::new(format!("{} {}", mark, p.id)).style(color)
+        });
+        (items.collect(), state.installed_index)
+    };
+
+    let mut selected = ListState::default().with_selected(Some(index));
+    let title = if state.community_tab { "Community Plugins" } else { "Installed Plugins" };
+    let list = List::new(items).highlight_symbol("> ").highlight_style(HIGHLIGHT).block(panel(title, focused));
+    f.render_stateful_widget(list, left, &mut selected);
+    f.render_widget(Paragraph::new(details).wrap(Wrap { trim: false }).block(panel("Details", false)), right);
+}
+
+// ----------------------------------------------------------------- web panel
+
+fn draw_web(f: &mut Frame, state: &AppState, area: Rect, h: &Handles) {
+    let config = h.web.config();
+    let on_off = if config.enabled { "on".green() } else { "off".red() };
+    let access = if config.network { "Anyone on your network" } else { "This computer only" };
+    let password = if config.password_hash.is_empty() { "not set".red() } else { "set (hidden)".green() };
+    let rows: [(&str, &str, Span); WEB_ROWS] = [
+        ("Web Panel", "Manage the bot from a browser", on_off),
+        ("Who can open it", "Everyone still needs the password", access.cyan()),
+        ("Port", "The number at the end of the address", config.port.to_string().into()),
+        ("Password", "Changing it signs everyone out", password),
+    ];
+
+    let typing = state.text_box.as_ref().map(|t| match t.target {
+        Target::WebPassword => "•".repeat(t.text.chars().count()),
+        _ => t.text.clone(),
+    });
+    let mut lines = vec![
+        Line::default(),
+        match h.web.status() {
+            WebStatus::Running(url) => {
+                Line::from(vec![" ● Running at ".green(), url.cyan().bold().underlined()])
+            }
+            WebStatus::Failed(error) => Line::from(format!(" ✗ {}", error)).red(),
+            WebStatus::Off => Line::from(" ○ Off").dark_gray(),
+        },
+        Line::default(),
+    ];
+    let mut selected_line = 0;
+    for (i, (name, description, value)) in rows.into_iter().enumerate() {
+        if i == state.web_index {
+            selected_line = lines.len();
+        }
+        setting_lines(&mut lines, name, Some(description), value, i == state.web_index, typing.as_deref());
+    }
+    lines.push(Line::styled(" To use it from outside your network, put it behind an HTTPS reverse proxy.", HINT));
+    draw_scrolled(f, lines, selected_line, panel("Web Panel", state.focus == Focus::Main), area);
+}
+
+// ---------------------------------------------------------------------- help
+
+fn draw_help(f: &mut Frame, area: Rect) {
+    let key = |k: String, text: &str| Line::from(vec![format!("  {:<8}", k).yellow(), text.to_string().into()]);
+    let mut lines = vec![Line::default()];
+    lines.extend(View::ALL.iter().map(|(_, k, label)| key(k.to_string(), label)));
+    lines.push(Line::default());
+    lines.push(key("r".into(), "Reload plugins and sync slash commands"));
+    lines.push(key("u".into(), "Refresh channels, roles and members"));
+    lines.push(key("U".into(), "Check for a new version and install it"));
+    lines.push(key(":".into(), "Lua console, e.g. navi.db.get(\"x\")"));
+    lines.push(key("Tab".into(), "Move between panels"));
+    lines.push(key("q".into(), "Quit"));
+    lines.push(Line::default());
+    lines.push(Line::styled("  Press any key to close", HINT));
+    let area = popup(area, 54, lines.len() as u16 + 2);
+    f.render_widget(Clear, area);
+    f.render_widget(Paragraph::new(lines).block(panel("Keys", true)), area);
 }

@@ -32,7 +32,7 @@ pub async fn handle(ctx: &serenity::Context, modal_submit: &serenity::ModalInter
     let tx_reply = data.tui_tx.clone();
 
     {
-        let lua = data.lua.lock().unwrap();
+        let lua = data.lua();
         if let Ok(callback) = lua.globals().get::<_, mlua::Function>("on_modal_submit") {
             let table = lua.create_table()?;
             let _ = table.set("custom_id", custom_id);

@@ -1,22 +1,24 @@
 use mlua::prelude::*;
 use poise::serenity_prelude as serenity;
+use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
+use super::util::parse_id;
 use crate::types::{BotEvent, LogLevel, SharedDiscordState};
 
 pub fn register(
     lua: &Lua,
     navi: &LuaTable,
-    ctx: &serenity::Context,
+    http: &Arc<serenity::Http>,
     tui_tx: UnboundedSender<BotEvent>,
     discord_state: SharedDiscordState,
 ) -> LuaResult<()> {
     // --- CREATE CHANNEL ---
-    let ctx_channel = ctx.clone();
+    let http_channel = http.clone();
     navi.set(
         "create_channel",
         lua.create_function(
             move |_, (guild_id, name, options): (String, String, mlua::Table)| {
-                let http = ctx_channel.http.clone();
+                let http = http_channel.clone();
 
                 let category_id: Option<String> = options.get("category_id").unwrap_or(None);
                 let user_id: Option<String> = options.get("user_id").unwrap_or(None);
@@ -27,14 +29,14 @@ pub fn register(
 
                 tokio::spawn(async move {
                     use poise::serenity_prelude as serenity;
-                    let gid = serenity::GuildId::new(guild_id.parse().unwrap_or(0));
+                    let Some(gid) = parse_id::<serenity::GuildId>("create_channel", "guild", &guild_id) else { return };
 
                     let mut builder =
                         serenity::CreateChannel::new(&name).kind(serenity::ChannelType::Text);
 
                     if let Some(cid_str) = category_id {
-                        if let Ok(cid) = cid_str.parse::<u64>() {
-                            builder = builder.category(serenity::ChannelId::new(cid));
+                        if let Ok(cid) = cid_str.parse::<std::num::NonZeroU64>() {
+                            builder = builder.category(serenity::ChannelId::from(cid));
                         }
                     }
 
@@ -47,26 +49,26 @@ pub fn register(
                         }];
 
                         if let Some(uid_str) = user_id {
-                            if let Ok(uid) = uid_str.parse::<u64>() {
+                            if let Ok(uid) = uid_str.parse::<std::num::NonZeroU64>() {
                                 perms.push(serenity::PermissionOverwrite {
                                     allow: serenity::Permissions::VIEW_CHANNEL
                                         | serenity::Permissions::SEND_MESSAGES,
                                     deny: serenity::Permissions::empty(),
                                     kind: serenity::PermissionOverwriteType::Member(
-                                        serenity::UserId::new(uid),
+                                        serenity::UserId::from(uid),
                                     ),
                                 });
                             }
                         }
 
                         if let Some(rid_str) = role_id {
-                            if let Ok(rid) = rid_str.parse::<u64>() {
+                            if let Ok(rid) = rid_str.parse::<std::num::NonZeroU64>() {
                                 perms.push(serenity::PermissionOverwrite {
                                     allow: serenity::Permissions::VIEW_CHANNEL
                                         | serenity::Permissions::SEND_MESSAGES,
                                     deny: serenity::Permissions::empty(),
                                     kind: serenity::PermissionOverwriteType::Role(
-                                        serenity::RoleId::new(rid),
+                                        serenity::RoleId::from(rid),
                                     ),
                                 });
                             }
@@ -75,7 +77,11 @@ pub fn register(
                         builder = builder.permissions(perms);
                     }
 
-                    if let Ok(channel) = gid.create_channel(&http, builder).await {
+                    let created = gid.create_channel(&http, builder).await;
+                    if let Err(e) = &created {
+                        crate::log::error(format!("[navi.create_channel] {e}"));
+                    }
+                    if let Ok(channel) = created {
                         if let Some(msg_text) = welcome_message {
                             let mut msg = serenity::CreateMessage::new().content(msg_text);
 
@@ -98,20 +104,27 @@ pub fn register(
     )?;
 
     // --- CREATE THREAD ---
-    let ctx_thread = ctx.clone();
+    let http_thread = http.clone();
     navi.set(
         "create_thread",
         lua.create_function(
             move |lua, (channel_id, name, options): (String, String, Option<mlua::Table>)| {
-                let http = ctx_thread.http.clone();
+                let http = http_thread.clone();
 
                 let message_id: Option<String> = options.as_ref().and_then(|o| o.get("message_id").ok()).flatten();
                 let private: bool = options.as_ref().and_then(|o| o.get("private").ok()).flatten().unwrap_or(false);
                 let auto_archive: u16 = options.as_ref().and_then(|o| o.get("auto_archive").ok()).flatten().unwrap_or(1440);
 
+                let Some(c_id) = parse_id::<serenity::ChannelId>("create_thread", "channel", &channel_id) else { return Ok(mlua::Value::Nil) };
+                let m_id = match message_id {
+                    Some(raw) => match parse_id::<serenity::MessageId>("create_thread", "message", &raw) {
+                        Some(id) => Some(id),
+                        None => return Ok(mlua::Value::Nil),
+                    },
+                    None => None,
+                };
                 let result = tokio::task::block_in_place(|| {
                     tokio::runtime::Handle::current().block_on(async move {
-                        let c_id = serenity::ChannelId::new(channel_id.parse().unwrap_or(0));
 
                         let kind = if private {
                             serenity::ChannelType::PrivateThread
@@ -130,8 +143,7 @@ pub fn register(
                             .kind(kind)
                             .auto_archive_duration(archive);
 
-                        if let Some(mid_str) = message_id {
-                            let m_id = serenity::MessageId::new(mid_str.parse().unwrap_or(0));
+                        if let Some(m_id) = m_id {
                             c_id.create_thread_from_message(&http, m_id, builder).await
                         } else {
                             c_id.create_thread(&http, builder).await
@@ -140,9 +152,9 @@ pub fn register(
                 });
 
                 match result {
-                    Ok(thread) => Ok(mlua::Value::String(lua.create_string(&thread.id.get().to_string())?)),
+                    Ok(thread) => Ok(mlua::Value::String(lua.create_string(thread.id.get().to_string())?)),
                     Err(e) => {
-                        eprintln!("[navi.create_thread] {e}");
+                        crate::log::error(format!("[navi.create_thread] {e}"));
                         Ok(mlua::Value::Nil)
                     }
                 }
@@ -151,15 +163,16 @@ pub fn register(
     )?;
 
     // --- DELETE CHANNEL ---
-    let ctx_del = ctx.clone();
+    let http_del = http.clone();
     navi.set(
         "delete_channel",
         lua.create_function(move |_, channel_id: String| {
-            let http = ctx_del.http.clone();
+            let http = http_del.clone();
             tokio::spawn(async move {
                 use poise::serenity_prelude as serenity;
-                if let Ok(cid) = channel_id.parse::<u64>() {
-                    let _ = serenity::ChannelId::new(cid).delete(&http).await;
+                let Some(cid) = parse_id::<serenity::ChannelId>("delete_channel", "channel", &channel_id) else { return };
+                if let Err(e) = cid.delete(&http).await {
+                    crate::log::error(format!("[navi.delete_channel] {e}"));
                 }
             });
             Ok(())
@@ -167,7 +180,7 @@ pub fn register(
     )?;
 
     // --- ADD ROLE ---
-    let http_add_role = ctx.http.clone();
+    let http_add_role = http.clone();
     let tx_add_role = tui_tx.clone();
     navi.set(
         "add_role",
@@ -176,9 +189,9 @@ pub fn register(
                 let http = http_add_role.clone();
                 let tx = tx_add_role.clone();
                 tokio::spawn(async move {
-                    let g_id = serenity::GuildId::new(guild_id.parse().unwrap_or(0));
-                    let u_id = serenity::UserId::new(user_id.parse().unwrap_or(0));
-                    let r_id = serenity::RoleId::new(role_id.parse().unwrap_or(0));
+                    let Some(g_id) = parse_id::<serenity::GuildId>("add_role", "guild", &guild_id) else { return };
+                    let Some(u_id) = parse_id::<serenity::UserId>("add_role", "user", &user_id) else { return };
+                    let Some(r_id) = parse_id::<serenity::RoleId>("add_role", "role", &role_id) else { return };
 
                     if let Err(e) = http.add_member_role(g_id, u_id, r_id, None).await {
                         let _ = tx.send(BotEvent::Log(LogLevel::Error, format!("Failed to add role: {}", e)));
@@ -190,7 +203,7 @@ pub fn register(
     )?;
 
     // --- REMOVE ROLE ---
-    let http_remove_role = ctx.http.clone();
+    let http_remove_role = http.clone();
     let tx_remove_role = tui_tx.clone();
     navi.set(
         "remove_role",
@@ -199,9 +212,9 @@ pub fn register(
                 let http = http_remove_role.clone();
                 let tx = tx_remove_role.clone();
                 tokio::spawn(async move {
-                    let g_id = serenity::GuildId::new(guild_id.parse().unwrap_or(0));
-                    let u_id = serenity::UserId::new(user_id.parse().unwrap_or(0));
-                    let r_id = serenity::RoleId::new(role_id.parse().unwrap_or(0));
+                    let Some(g_id) = parse_id::<serenity::GuildId>("remove_role", "guild", &guild_id) else { return };
+                    let Some(u_id) = parse_id::<serenity::UserId>("remove_role", "user", &user_id) else { return };
+                    let Some(r_id) = parse_id::<serenity::RoleId>("remove_role", "role", &role_id) else { return };
 
                     if let Err(e) = http.remove_member_role(g_id, u_id, r_id, None).await {
                         let _ = tx.send(BotEvent::Log(LogLevel::Error, format!("Failed to remove role: {}", e)));
@@ -213,48 +226,54 @@ pub fn register(
     )?;
 
     // --- KICK ---
-    let http_kick = ctx.http.clone();
+    let http_kick = http.clone();
     navi.set("kick", lua.create_function(move |_, (guild_id, user_id, reason): (String, String, Option<String>)| {
         let http = http_kick.clone();
         tokio::spawn(async move {
-            let g_id = serenity::GuildId::new(guild_id.parse().unwrap_or(0));
-            let u_id = serenity::UserId::new(user_id.parse().unwrap_or(0));
-            let _ = http.kick_member(g_id, u_id, reason.as_deref()).await;
+            let Some(g_id) = parse_id::<serenity::GuildId>("kick", "guild", &guild_id) else { return };
+            let Some(u_id) = parse_id::<serenity::UserId>("kick", "user", &user_id) else { return };
+            if let Err(e) = http.kick_member(g_id, u_id, reason.as_deref()).await {
+                crate::log::error(format!("[navi.kick] {e}"));
+            }
         });
         Ok(())
     })?)?;
 
     // --- BAN ---
-    let http_ban = ctx.http.clone();
+    let http_ban = http.clone();
     navi.set("ban", lua.create_function(move |_, (guild_id, user_id, dmd, reason): (String, String, u8, Option<String>)| {
         let http = http_ban.clone();
         tokio::spawn(async move {
-            let g_id = serenity::GuildId::new(guild_id.parse().unwrap_or(0));
-            let u_id = serenity::UserId::new(user_id.parse().unwrap_or(0));
-            let _ = http.ban_user(g_id, u_id, dmd, reason.as_deref()).await;
+            let Some(g_id) = parse_id::<serenity::GuildId>("ban", "guild", &guild_id) else { return };
+            let Some(u_id) = parse_id::<serenity::UserId>("ban", "user", &user_id) else { return };
+            if let Err(e) = http.ban_user(g_id, u_id, dmd, reason.as_deref()).await {
+                crate::log::error(format!("[navi.ban] {e}"));
+            }
         });
         Ok(())
     })?)?;
 
     // --- UNBAN ---
-    let http_unban = ctx.http.clone();
+    let http_unban = http.clone();
     navi.set("unban", lua.create_function(move |_, (guild_id, user_id): (String, String)| {
         let http = http_unban.clone();
         tokio::spawn(async move {
-            let g_id = serenity::GuildId::new(guild_id.parse().unwrap_or(0));
-            let u_id = serenity::UserId::new(user_id.parse().unwrap_or(0));
-            let _ = http.remove_ban(g_id, u_id, None).await;
+            let Some(g_id) = parse_id::<serenity::GuildId>("unban", "guild", &guild_id) else { return };
+            let Some(u_id) = parse_id::<serenity::UserId>("unban", "user", &user_id) else { return };
+            if let Err(e) = http.remove_ban(g_id, u_id, None).await {
+                crate::log::error(format!("[navi.unban] {e}"));
+            }
         });
         Ok(())
     })?)?;
 
     // --- TIMEOUT ---
-    let http_timeout = ctx.http.clone();
+    let http_timeout = http.clone();
     navi.set("timeout", lua.create_function(move |_, (guild_id, user_id, secs): (String, String, u64)| {
         let http = http_timeout.clone();
         tokio::spawn(async move {
-            let g_id = serenity::GuildId::new(guild_id.parse().unwrap_or(0));
-            let u_id = serenity::UserId::new(user_id.parse().unwrap_or(0));
+            let Some(g_id) = parse_id::<serenity::GuildId>("timeout", "guild", &guild_id) else { return };
+            let Some(u_id) = parse_id::<serenity::UserId>("timeout", "user", &user_id) else { return };
             let edit = if secs == 0 {
                 serenity::EditMember::new().enable_communication()
             } else {
@@ -264,19 +283,21 @@ pub fn register(
                     .unwrap_or(serenity::Timestamp::now());
                 serenity::EditMember::new().disable_communication_until(ts.to_string())
             };
-            let _ = g_id.edit_member(&http, u_id, edit).await;
+            if let Err(e) = g_id.edit_member(&http, u_id, edit).await {
+                crate::log::error(format!("[navi.timeout] {e}"));
+            }
         });
         Ok(())
     })?)?;
 
     // --- GET MEMBER ---
-    let http_get_member = ctx.http.clone();
+    let http_get_member = http.clone();
     navi.set("get_member", lua.create_function(move |lua, (guild_id, user_id): (String, String)| {
         let http = http_get_member.clone();
+        let Some(g_id) = parse_id::<serenity::GuildId>("get_member", "guild", &guild_id) else { return Ok(mlua::Value::Nil) };
+        let Some(u_id) = parse_id::<serenity::UserId>("get_member", "user", &user_id) else { return Ok(mlua::Value::Nil) };
         let result = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                let g_id = serenity::GuildId::new(guild_id.parse().unwrap_or(0));
-                let u_id = serenity::UserId::new(user_id.parse().unwrap_or(0));
                 g_id.member(&http, u_id).await
             })
         });
@@ -300,6 +321,35 @@ pub fn register(
     })?)?;
 
     // --- DISCORD CACHE BINDINGS ---
+    // { {id, name, count}, ... } sorted by most members first
+    let state_counts = discord_state.clone();
+    navi.set("get_role_counts", lua.create_function(move |lua, ()| {
+        let state = state_counts.lock().unwrap();
+        let counts = state.role_counts();
+        let mut roles: Vec<_> = state
+            .roles
+            .iter()
+            .filter(|r| r.name != "@everyone")
+            .map(|r| (counts.get(&r.id).copied().unwrap_or(0), r))
+            .collect();
+        roles.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        let out = lua.create_table()?;
+        for (count, role) in roles {
+            let row = lua.create_table()?;
+            row.set("id", role.id.as_str())?;
+            row.set("name", role.name.as_str())?;
+            row.set("count", count)?;
+            out.push(row)?;
+        }
+        Ok(out)
+    })?)?;
+
+    let state_names = discord_state.clone();
+    navi.set("get_username", lua.create_function(move |_, user_id: String| {
+        let name = state_names.lock().unwrap().usernames.get(&user_id).cloned();
+        Ok(name.unwrap_or(user_id))
+    })?)?;
+
     let state_roles = discord_state.clone();
     navi.set(
         "get_roles",

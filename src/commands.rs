@@ -1,30 +1,19 @@
 use crate::types::{Context, Error};
-use crate::engine; // Import engine
 
+/// Reload all plugins and re-sync slash commands.
 #[poise::command(prefix_command, owners_only)]
 pub async fn reload(ctx: Context<'_>) -> Result<(), Error> {
-    let (_, report) = {
-        let lua = ctx.data().lua.lock().unwrap();
-        // Call the engine helper
-        engine::load_plugins(&lua, &ctx.data().interval_registry)
-    };
-    ctx.say(report).await?;
+    let report = tokio::task::block_in_place(|| ctx.data().admin.reload())?;
+    ctx.say(report.summary().1).await?;
     Ok(())
 }
 
+/// Upload slash commands without re-running plugins.
 #[poise::command(prefix_command, owners_only)]
 pub async fn sync(ctx: Context<'_>) -> Result<(), Error> {
-    // 1. READ (Lock Lua, get data, Drop lock)
-    let commands = {
-        let lua = ctx.data().lua.lock().unwrap();
-        engine::read_slash_commands(&lua)?
-    }; 
-    // <--- Lock is dropped here!
-
-    // 2. UPLOAD (Async, safe to wait)
+    let commands = crate::engine::read_slash_commands(&ctx.data().lua())?;
     ctx.say("⏳ Syncing commands...").await?;
-    let report = engine::upload_slash_commands(ctx.http(), commands).await?;
-    
+    let report = crate::engine::upload_slash_commands(ctx.http(), commands).await?;
     ctx.say(report).await?;
     Ok(())
 }

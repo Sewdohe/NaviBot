@@ -3,7 +3,7 @@ use mlua::Function;
 use poise::serenity_prelude as serenity;
 
 pub async fn handle_edit(event: &serenity::MessageUpdateEvent, data: &Data) -> Result<(), Error> {
-    let lua = data.lua.lock().unwrap();
+    let lua = data.lua();
     if let Ok(func) = lua.globals().get::<_, Function>("on_message_edit") {
         let t = lua.create_table()?;
         t.set("message_id", event.id.get().to_string())?;
@@ -23,7 +23,7 @@ pub async fn handle_delete(
     guild_id: Option<serenity::GuildId>,
     data: &Data,
 ) -> Result<(), Error> {
-    let lua = data.lua.lock().unwrap();
+    let lua = data.lua();
     if let Ok(func) = lua.globals().get::<_, Function>("on_message_delete") {
         let t = lua.create_table()?;
         t.set("message_id", message_id.get().to_string())?;
@@ -42,12 +42,9 @@ pub async fn handle(_ctx: &serenity::Context, msg: &serenity::Message, data: &Da
     let channel_id = msg.channel_id.get();
     let guild_id = msg.guild_id.map(|g| g.get().to_string());
 
-    let lua = data.lua.lock().unwrap();
+    let lua = data.lua();
 
-    let func: Option<Function> = match lua.globals().get("on_message") {
-        Ok(f) => Some(f),
-        Err(_) => None,
-    };
+    let func: Option<Function> = lua.globals().get("on_message").ok();
 
     if let Some(f) = func {
         let msg_table = lua.create_table()?;

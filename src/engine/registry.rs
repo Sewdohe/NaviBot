@@ -77,19 +77,5 @@ pub fn register(lua: &Lua, navi: &LuaTable) -> LuaResult<()> {
         )?,
     )?;
 
-    // on_message conductor
-    lua.load(
-        r#"
-        function on_message(msg)
-            if navi.listeners then
-                for i, listener in ipairs(navi.listeners) do
-                    pcall(listener, msg)
-                end
-            end
-        end
-    "#,
-    )
-    .exec()?;
-
     Ok(())
 }

@@ -20,7 +20,15 @@ reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-feature
 dotenvy = "0.15"                                 # To load your .env file (token)
 
 rusqlite = { version = "0.32", features = ["bundled"] }
-ratatui = "0.30.0"
+ratatui = { version = "0.30.0", features = ["unstable-rendered-line-info"] }
 crossterm = "0.29.0"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 self-replace = "1"
+axum = "0.8.9"
+argon2 = "0.6.0"
+getrandom = "0.4.4"
+tokio-stream = { version = "0.1.19", features = ["sync"] }
+
+[lints.clippy]
+# Serenity errors are big and only ever logged
+result_large_err = "allow"

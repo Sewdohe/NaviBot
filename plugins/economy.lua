@@ -179,3 +179,20 @@ navi.create_slash("leaderboard", "See the richest users in the server", {},
 
     ctx.reply("Leaderboard generated!", true)
   end)
+
+-- Dashboard widget (TUI home view and web panel)
+navi.register_widget("richest", "Rich List", function()
+  local rows = navi.db.query(
+    "SELECT key, value FROM kv_store WHERE key LIKE 'economy:balance:%' AND key != 'economy:balance:nil' ORDER BY CAST(value AS INTEGER) DESC LIMIT 5")
+  if #rows == 0 then return { { type = "text", text = "Nobody has any money yet." } } end
+  local blocks, top = {}, tonumber(rows[1].value) or 0
+  for i, row in ipairs(rows) do
+    blocks[i] = {
+      type = "bar",
+      label = navi.get_username(row.key:match("economy:balance:(.+)")),
+      value = tonumber(row.value) or 0,
+      max = top,
+    }
+  end
+  return blocks
+end)

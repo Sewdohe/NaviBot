@@ -2,7 +2,7 @@ use crate::types::{Data, Error, LogLevel};
 use poise::serenity_prelude as serenity;
 
 pub async fn handle_add(reaction: &serenity::Reaction, data: &Data) -> Result<(), Error> {
-    let ctx_lua = data.lua.lock().unwrap();
+    let ctx_lua = data.lua();
 
     if let Ok(callback) = ctx_lua.globals().get::<_, mlua::Function>("on_reaction_add") {
         if let Ok(table) = ctx_lua.create_table() {
@@ -22,7 +22,7 @@ pub async fn handle_add(reaction: &serenity::Reaction, data: &Data) -> Result<()
 }
 
 pub async fn handle_remove(reaction: &serenity::Reaction, data: &Data) -> Result<(), Error> {
-    let ctx_lua = data.lua.lock().unwrap();
+    let ctx_lua = data.lua();
 
     if let Ok(callback) = ctx_lua.globals().get::<_, mlua::Function>("on_reaction_remove") {
         if let Ok(table) = ctx_lua.create_table() {

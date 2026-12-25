@@ -75,3 +75,16 @@ navi.create_slash("xp_leaderboard", "Top XP earners", {}, function(ctx)
     end
     ctx.reply(table.concat(lines, "\n"))
 end)
+
+-- Dashboard widget (TUI home view and web panel)
+navi.register_widget("top_xp", "Top XP", function()
+    local rows = navi.db.query("SELECT key, value FROM kv_store WHERE key LIKE 'leveling:xp:%' ORDER BY CAST(value AS INTEGER) DESC LIMIT 5")
+    if #rows == 0 then return { { type = "text", text = "No XP earned yet." } } end
+    local out = {}
+    for i, row in ipairs(rows) do
+        local xp = tonumber(row.value) or 0
+        local uid = row.key:match("leveling:xp:(.+)")
+        out[i] = { tostring(i), navi.get_username(uid), calc_level(xp), xp }
+    end
+    return { { type = "table", columns = { "#", "User", "Level", "XP" }, rows = out } }
+end)

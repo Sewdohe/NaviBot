@@ -20,7 +20,7 @@ pub async fn handle(ctx: &serenity::Context, comp: &serenity::ComponentInteracti
     };
 
     {
-        let ctx_lua = data.lua.lock().unwrap();
+        let ctx_lua = data.lua();
 
         if let Ok(callback) = ctx_lua.globals().get::<_, mlua::Function>("on_component") {
             if let Ok(table) = ctx_lua.create_table() {

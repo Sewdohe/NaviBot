@@ -1,6 +1,8 @@
 use mlua::prelude::*;
 use poise::serenity_prelude as serenity;
+use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
+use super::util::parse_id;
 use crate::types::{BotEvent, LogLevel};
 use reqwest::Client as ReqwestClient;
 
@@ -14,11 +16,16 @@ fn parse_color(c: Option<u32>) -> serenity::Color {
 pub fn register(
     lua: &Lua,
     navi: &LuaTable,
-    ctx: &serenity::Context,
+    http: &Arc<serenity::Http>,
+    shard: Option<serenity::ShardMessenger>,
     tui_tx: UnboundedSender<BotEvent>,
 ) -> LuaResult<()> {
     // --- HTTP ---
-    let http_client = ReqwestClient::new();
+    // A plugin's request blocks the Lua VM, so it must never hang forever.
+    let http_client = ReqwestClient::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .unwrap_or_default();
     let http_table = lua.create_table()?;
 
     let c = http_client.clone();
@@ -34,7 +41,7 @@ pub fn register(
         });
         match result {
             Ok(body) => Ok(mlua::Value::String(lua.create_string(&body)?)),
-            Err(e)   => { eprintln!("[navi.http.get] {e}"); Ok(mlua::Value::Nil) }
+            Err(e)   => { crate::log::error(format!("[navi.http.get] {e}")); Ok(mlua::Value::Nil) }
         }
     })?)?;
 
@@ -51,20 +58,20 @@ pub fn register(
         });
         match result {
             Ok(body) => Ok(mlua::Value::String(lua.create_string(&body)?)),
-            Err(e)   => { eprintln!("[navi.http.post] {e}"); Ok(mlua::Value::Nil) }
+            Err(e)   => { crate::log::error(format!("[navi.http.post] {e}")); Ok(mlua::Value::Nil) }
         }
     })?)?;
 
     navi.set("http", http_table)?;
 
     // --- SAY ---
-    let http_say = ctx.http.clone();
+    let http_say = http.clone();
     let tx_say = tui_tx.clone();
     navi.set("say", lua.create_function(move |_, (channel_id, text): (u64, String)| {
         let http = http_say.clone();
         let tx = tx_say.clone();
         tokio::spawn(async move {
-            let channel = serenity::ChannelId::new(channel_id);
+            let Some(channel) = parse_id::<serenity::ChannelId>("say", "channel", &channel_id.to_string()) else { return };
             if let Err(e) = channel.say(&http, text).await {
                 let _ = tx.send(BotEvent::Log(LogLevel::Error, format!("Error sending message: {}", e)));
             }
@@ -73,27 +80,28 @@ pub fn register(
     })?)?;
 
     // --- SAY SYNC (returns message ID) ---
-    let http_say_sync = ctx.http.clone();
+    let http_say_sync = http.clone();
     navi.set("say_sync", lua.create_function(move |lua, (channel_id, text): (String, String)| {
         let http = http_say_sync.clone();
+        let Some(c_id) = parse_id::<serenity::ChannelId>("say_sync", "channel", &channel_id) else { return Ok(mlua::Value::Nil) };
         let result = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                let c_id = serenity::ChannelId::new(channel_id.parse().unwrap_or(0));
                 c_id.say(&http, text).await
             })
         });
         match result {
-            Ok(msg) => Ok(mlua::Value::String(lua.create_string(&msg.id.get().to_string())?)),
-            Err(_) => Ok(mlua::Value::Nil),
+            Ok(msg) => Ok(mlua::Value::String(lua.create_string(msg.id.get().to_string())?)),
+            Err(e) => {
+                crate::log::error(format!("[navi.say_sync] {e}"));
+                Ok(mlua::Value::Nil)
+            }
         }
     })?)?;
 
     // --- BOT PRESENCE / STATUS ---
-    let ctx_status = ctx.clone();
     navi.set(
         "set_status",
         lua.create_function(move |_, (activity_type, text): (String, String)| {
-            let ctx = ctx_status.clone();
             let activity = match activity_type.to_lowercase().as_str() {
                 "playing" => Some(serenity::ActivityData::playing(text)),
                 "listening" => Some(serenity::ActivityData::listening(text)),
@@ -102,13 +110,15 @@ pub fn register(
                 "custom" => Some(serenity::ActivityData::custom(text)),
                 _ => None,
             };
-            ctx.set_activity(activity);
+            if let Some(shard) = &shard {
+                shard.set_activity(activity);
+            }
             Ok(())
         })?,
     )?;
 
     // --- REACT ---
-    let http_react = ctx.http.clone();
+    let http_react = http.clone();
     let tx_react = tui_tx.clone();
     navi.set(
         "react",
@@ -117,8 +127,8 @@ pub fn register(
                 let http = http_react.clone();
                 let tx = tx_react.clone();
                 tokio::spawn(async move {
-                    let c_id = serenity::ChannelId::new(channel_id.parse().unwrap_or(0));
-                    let m_id = serenity::MessageId::new(message_id.parse().unwrap_or(0));
+                    let Some(c_id) = parse_id::<serenity::ChannelId>("react", "channel", &channel_id) else { return };
+                    let Some(m_id) = parse_id::<serenity::MessageId>("react", "message", &message_id) else { return };
                     let reaction_type = serenity::ReactionType::try_from(emoji.as_str())
                         .unwrap_or(serenity::ReactionType::Unicode(emoji));
                     if let Err(e) = c_id.create_reaction(&http, m_id, reaction_type).await {
@@ -131,19 +141,21 @@ pub fn register(
     )?;
 
     // --- EDIT MESSAGE ---
-    let http_edit_msg = ctx.http.clone();
+    let http_edit_msg = http.clone();
     navi.set("edit_message", lua.create_function(move |_, (channel_id, message_id, content): (String, String, String)| {
         let http = http_edit_msg.clone();
         tokio::spawn(async move {
-            let c_id = serenity::ChannelId::new(channel_id.parse().unwrap_or(0));
-            let m_id = serenity::MessageId::new(message_id.parse().unwrap_or(0));
-            let _ = c_id.edit_message(&http, m_id, serenity::EditMessage::new().content(content)).await;
+            let Some(c_id) = parse_id::<serenity::ChannelId>("edit_message", "channel", &channel_id) else { return };
+            let Some(m_id) = parse_id::<serenity::MessageId>("edit_message", "message", &message_id) else { return };
+            if let Err(e) = c_id.edit_message(&http, m_id, serenity::EditMessage::new().content(content)).await {
+                crate::log::error(format!("[navi.edit_message] {e}"));
+            }
         });
         Ok(())
     })?)?;
 
     // --- EDIT EMBED ---
-    let http_edit_embed = ctx.http.clone();
+    let http_edit_embed = http.clone();
     navi.set("edit_embed", lua.create_function(move |_, (channel_id, message_id, data): (String, String, LuaTable)| {
         let http = http_edit_embed.clone();
 
@@ -168,15 +180,17 @@ pub fn register(
             for (n, v, i) in fields      { embed = embed.field(n, v, i); }
             if let Some(img) = image_url { embed = embed.image(img); }
 
-            let c_id = serenity::ChannelId::new(channel_id.parse().unwrap_or(0));
-            let m_id = serenity::MessageId::new(message_id.parse().unwrap_or(0));
-            let _ = c_id.edit_message(&http, m_id, serenity::EditMessage::new().embed(embed)).await;
+            let Some(c_id) = parse_id::<serenity::ChannelId>("edit_embed", "channel", &channel_id) else { return };
+            let Some(m_id) = parse_id::<serenity::MessageId>("edit_embed", "message", &message_id) else { return };
+            if let Err(e) = c_id.edit_message(&http, m_id, serenity::EditMessage::new().embed(embed)).await {
+                crate::log::error(format!("[navi.edit_embed] {e}"));
+            }
         });
         Ok(())
     })?)?;
 
     // --- SEND MESSAGE SYNC (embed, returns message ID) ---
-    let http_send_sync = ctx.http.clone();
+    let http_send_sync = http.clone();
     let tx_send_sync   = tui_tx.clone();
     navi.set("send_message_sync", lua.create_function(move |lua, (channel_id, data): (String, LuaTable)| {
         let http = http_send_sync.clone();
@@ -196,6 +210,7 @@ pub fn register(
             }
         }
 
+        let Some(c_id) = parse_id::<serenity::ChannelId>("send_message_sync", "channel", &channel_id) else { return Ok(mlua::Value::Nil) };
         let result = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let mut embed = serenity::CreateEmbed::new().color(parse_color(color));
@@ -205,13 +220,12 @@ pub fn register(
                 if let Some(img) = image_url { embed = embed.image(img); }
 
                 let msg = serenity::CreateMessage::new().embed(embed);
-                let c_id = serenity::ChannelId::new(channel_id.parse().unwrap_or(0));
                 c_id.send_message(&http, msg).await
             })
         });
 
         match result {
-            Ok(msg) => Ok(mlua::Value::String(lua.create_string(&msg.id.get().to_string())?)),
+            Ok(msg) => Ok(mlua::Value::String(lua.create_string(msg.id.get().to_string())?)),
             Err(e) => {
                 let _ = tx.send(BotEvent::Log(LogLevel::Error, format!("send_message_sync failed: {}", e)));
                 Ok(mlua::Value::Nil)
@@ -220,19 +234,21 @@ pub fn register(
     })?)?;
 
     // --- DELETE MESSAGE ---
-    let http_del_msg = ctx.http.clone();
+    let http_del_msg = http.clone();
     navi.set("delete_message", lua.create_function(move |_, (channel_id, message_id): (String, String)| {
         let http = http_del_msg.clone();
         tokio::spawn(async move {
-            let c_id = serenity::ChannelId::new(channel_id.parse().unwrap_or(0));
-            let m_id = serenity::MessageId::new(message_id.parse().unwrap_or(0));
-            let _ = c_id.delete_message(&http, m_id).await;
+            let Some(c_id) = parse_id::<serenity::ChannelId>("delete_message", "channel", &channel_id) else { return };
+            let Some(m_id) = parse_id::<serenity::MessageId>("delete_message", "message", &message_id) else { return };
+            if let Err(e) = c_id.delete_message(&http, m_id).await {
+                crate::log::error(format!("[navi.delete_message] {e}"));
+            }
         });
         Ok(())
     })?)?;
 
     // --- SEND MESSAGE / EMBED / COMPONENTS ---
-    let http_msg = ctx.http.clone();
+    let http_msg = http.clone();
     let tx_send_msg = tui_tx.clone();
     navi.set(
         "send_message",
@@ -355,7 +371,7 @@ pub fn register(
                     msg = msg.components(action_rows);
                 }
 
-                let c_id = serenity::ChannelId::new(channel_id.parse().unwrap_or(0));
+                let Some(c_id) = parse_id::<serenity::ChannelId>("send_message", "channel", &channel_id) else { return };
                 if let Err(e) = c_id.send_message(&http, msg).await {
                     let _ = tx.send(BotEvent::Log(LogLevel::Error, format!("Error sending message: {}", e)));
                 }
@@ -365,13 +381,13 @@ pub fn register(
     )?;
 
     // --- DM ---
-    let http_dm = ctx.http.clone();
+    let http_dm = http.clone();
     let tx_dm = tui_tx.clone();
     navi.set("dm", lua.create_function(move |_, (user_id, text): (String, String)| {
         let http = http_dm.clone();
         let tx = tx_dm.clone();
         tokio::spawn(async move {
-            let u_id = serenity::UserId::new(user_id.parse().unwrap_or(0));
+            let Some(u_id) = parse_id::<serenity::UserId>("dm", "user", &user_id) else { return };
             match u_id.create_dm_channel(&http).await {
                 Ok(dm) => {
                     if let Err(e) = dm.say(&http, text).await {
@@ -387,13 +403,13 @@ pub fn register(
     })?)?;
 
     // --- FETCH MESSAGE ---
-    let http_fetch = ctx.http.clone();
+    let http_fetch = http.clone();
     navi.set("fetch_message", lua.create_function(move |lua, (channel_id, message_id): (String, String)| {
         let http = http_fetch.clone();
+        let Some(c_id) = parse_id::<serenity::ChannelId>("fetch_message", "channel", &channel_id) else { return Ok(mlua::Value::Nil) };
+        let Some(m_id) = parse_id::<serenity::MessageId>("fetch_message", "message", &message_id) else { return Ok(mlua::Value::Nil) };
         let result = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                let c_id = serenity::ChannelId::new(channel_id.parse().unwrap_or(0));
-                let m_id = serenity::MessageId::new(message_id.parse().unwrap_or(0));
                 c_id.message(&http, m_id).await
             })
         });

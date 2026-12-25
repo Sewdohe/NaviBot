@@ -1,3 +1,9 @@
-.env
 /target
-navi.dv
+.env
+# Bot data: member IDs, balances, settings
+navi.db
+navi.db-*
+# Web panel settings and password hash
+web.json
+plugins/.versions.json
+plugins/.disabled.json

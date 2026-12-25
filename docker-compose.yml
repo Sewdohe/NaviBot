@@ -1,0 +1,16 @@
+services:
+  navibot:
+    build: .
+    restart: unless-stopped
+    environment:
+      DISCORD_TOKEN: ${DISCORD_TOKEN}
+      # Leave the password empty to keep the web panel off
+      NAVI_WEB_PASSWORD: ${NAVI_WEB_PASSWORD:-}
+      NAVI_WEB_NETWORK: "true" # inside the container; the port below decides who can reach it
+    ports:
+      - "127.0.0.1:6284:6284"
+    volumes:
+      - navibot:/data
+
+volumes:
+  navibot:

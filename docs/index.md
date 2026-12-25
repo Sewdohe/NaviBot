@@ -13,4 +13,6 @@ Complete guide for writing Lua plugins for the Navi Bot engine. Covers every API
 - [Messaging & Discord API](messaging.md) — Sending messages, embeds, member/role/channel management, bot status
 - [Events & Timers](events.md) — Inter-plugin event bus, Discord event callbacks, timed intervals
 - [Utilities](utilities.md) — HTTP client, JSON, permissions
+- [Widgets](widgets.md) — Dashboard panels in the TUI and web panel
+- [Web Panel](web-panel.md) — Setup, headless mode, Docker, demo mode
 - [Reference](reference.md) — Data types, common patterns, and pitfalls to avoid

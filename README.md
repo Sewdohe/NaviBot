@@ -15,6 +15,8 @@ With Navi, you never have to recompile your Rust binary to add new bot features.
 
 * **⚡ Rust + Lua Architecture:** Uses `poise`/`serenity` for rock-solid Discord API interactions, and `mlua` to execute Lua scripts at blazing speeds.
 * **🖥️ Interactive TUI Dashboard:** A built-in terminal interface using `ratatui`. Features real-time color-coded logs, auto-scrolling, and a dynamic configuration menu with interactive dropdowns.
+* **🌐 Web Panel:** The same dashboard in your browser or on your phone: live logs, settings, plugins and database. Off until you turn it on. [Setup](docs/web-panel.md)
+* **📊 Plugin Widgets:** Plugins can draw their own panels on the dashboard with `navi.register_widget`. [Docs](docs/widgets.md)
 * **🔥 Hot-Reloading:** Press `r` in the TUI to instantly reload all Lua plugins without disconnecting the bot.
 * **🗄️ Smart SQLite Database:** Includes a built-in, thread-safe SQLite key-value store (`navi.db`). Database keys are automatically sandboxed and namespaced to the specific plugin requesting them to prevent data collisions.
 * **📡 Decoupled Event Bus:** Plugins communicate via an inter-plugin event bus (`navi.on` and `navi.emit`), meaning plugins never directly depend on each other.
@@ -35,6 +37,7 @@ With Navi, you never have to recompile your Rust binary to add new bot features.
 ```bash
 cargo run
 ```
+   No token yet? `cargo run -- --demo` shows everything with made-up data.
 4. The TUI will launch, and the engine will automatically execute any `.lua` files found in the `plugins/` directory.
 
 ---
@@ -58,7 +61,7 @@ navi.register_config("greeter", {
 navi.create_slash("hello", "Says hello to the user", {}, 
 ---@param ctx NaviSlashCtx
 function(ctx)
-    local text = navi.db.get("welcome_message") -- Auto-namespaced to 'greeter:welcome_message'!
+    local text = navi.db.get("config:greeter:welcome_message")
     ctx.reply(text)
 end)
 
@@ -88,9 +91,15 @@ To get full autocomplete, hover documentation, and type-checking in your editor 
 
 * `q` - Shutdown the engine safely.
 * `r` - Reload all Lua plugins.
-* `c` - Open the Settings & Configuration Dashboard.
-* `l` - Return to the Live Logs.
-* `i` - Open the terminal input buffer.
+* `h` - Home: status, activity and plugin widgets.
+* `l` - Live logs (`/` filters them).
+* `c` - Settings for every plugin.
+* `p` - Plugins: turn them on or off, or install community ones.
+* `w` - Web panel settings.
+* `u` - Refresh channels, roles and members.
+* `U` - Update NaviBot.
+* `:` - Lua console.
+* `?` - All keys.
 * `Up/Down/Enter` - Navigate and edit plugin configurations.
 
 ## 📜 Documentation
@@ -104,4 +113,5 @@ To get full autocomplete, hover documentation, and type-checking in your editor 
 - [x] ~~Bolster the amount of built-in core plugins~~
 - [x] ~~Implement handling modal forms~~
 - [x] ~~Implement plugin repo for user-created plugins~~
-- [ ] Implement ability for lua code to expose custom TUI functionality
+- [x] ~~Implement ability for lua code to expose custom TUI functionality~~
+- [x] ~~Web panel~~

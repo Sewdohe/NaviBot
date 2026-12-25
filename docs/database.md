@@ -43,11 +43,17 @@ navi.db.set("enabled", true)      -- stored as "true"
 
 > **Important:** Always use `tonumber()` when reading a value you intend to do math with. The database always gives you strings back.
 
+## `navi.db.delete(key)`
+
+Deletes a key. It is namespaced the same way as `get` and `set`.
+
 ## `navi.db.query(sql)`
 
 Executes a raw SQL statement against the `kv_store` table. Returns an array of row tables.
 
-- Each row has a `key` field and a `value` field.
+- Each row has every selected column by name, so `SELECT SUM(value) AS total` gives you `rows[1].total`. Numbers arrive as numbers.
+- The first two columns are also always available as the strings `key` and `value`.
+- Never build the SQL from text a user typed.
 - Use this for sorted queries, `LIKE` pattern searches, and leaderboards — things you can't do with simple get/set.
 
 ```lua

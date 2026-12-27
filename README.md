@@ -1,9 +1,6 @@
 # 🤖 Navi Engine
 
-<img width="1897" height="1000" alt="image" src="https://github.com/user-attachments/assets/21f9acc0-89c0-469f-a7ec-5677df6bccfe" />
-<img width="1898" height="998" alt="image" src="https://github.com/user-attachments/assets/bf1bac59-819d-4733-af7e-4d205b4476fa" />
-
-
+<img width="800" alt="The web panel's Home view, with server status, activity and plugin widgets" src="docs/images/web-panel-home.png" />
 
 Navi Engine is a high-performance, enterprise-grade Discord bot framework. It pairs a lightning-fast Rust core with a hot-reloadable Lua plugin system and a built-in Terminal UI (TUI) dashboard. 
 
@@ -27,8 +24,10 @@ With Navi, you never have to recompile your Rust binary to add new bot features.
 ## 🚀 Getting Started
 
 ### Prerequisites
-* Rust and Cargo installed.
 * A Discord Bot Token.
+* Rust and Cargo, or a ready-made build from [Releases](https://github.com/Sewdohe/NaviBot/releases).
+
+> The web panel and plugin widgets are newer than v1.2.0. Until the next release, build from source to get them.
 
 ### Installation
 1. Clone the repository.
@@ -39,6 +38,16 @@ cargo run
 ```
    No token yet? `cargo run -- --demo` shows everything with made-up data.
 4. The TUI will launch, and the engine will automatically execute any `.lua` files found in the `plugins/` directory.
+
+---
+
+## 🌐 Web Panel
+
+Press `w` in the TUI, turn it on, and choose a password. Then open <http://localhost:6284>. It uses the same hotkeys as the TUI.
+
+<img width="560" alt="Editing the leveling plugin's settings in the web panel" src="docs/images/web-panel-config.png" /> <img width="165" alt="The web panel on a phone" src="docs/images/web-panel-phone.png" />
+
+To keep the bot running on a server without a terminal, use `navi_bot --headless` or the included Docker files. [Full setup](docs/web-panel.md)
 
 ---
 
@@ -104,7 +113,8 @@ To get full autocomplete, hover documentation, and type-checking in your editor 
 
 ## 📜 Documentation
 
-[Click here to view the Wiki Page](https://www.divnectar.com/docs/navibot-plugin-development-guide/)
+* [Plugin Development Guide](docs/index.md): every function, with examples
+* [Web panel setup](docs/web-panel.md): HTTPS, running without a terminal, Docker
 
 ## Planned Features
 

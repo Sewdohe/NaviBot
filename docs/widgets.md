@@ -1,5 +1,7 @@
 # Widgets
 
+*Needs a version after v1.2.0.*
+
 Plugins can add panels to the **Home** view of the TUI and the web panel.
 
 ## `navi.register_widget(id, title, render)`

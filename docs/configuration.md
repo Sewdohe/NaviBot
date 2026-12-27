@@ -4,7 +4,7 @@
 
 ### `navi.register_config(plugin_name, schema)`
 
-Declares settings that can be edited from the TUI (`c` key) and are persisted in SQLite. Call this **once per plugin**, at the top of the file.
+Declares settings that can be edited from the TUI or [web panel](web-panel.md) (`c` key) and are persisted in SQLite. Call this **once per plugin**, at the top of the file.
 
 - `plugin_name` (string): The unique namespace for this plugin's config (usually the filename without `.lua`).
 - `schema` (table): A list of setting definitions.
@@ -22,16 +22,16 @@ navi.register_config("my_plugin", {
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `key` | string | Yes | The DB key used to store the value. Read back as `config:plugin_name:key`. |
-| `name` | string | Yes | Human-readable label shown in the TUI. |
-| `description` | string | Yes | Help text shown below the field in the TUI. |
+| `name` | string | Yes | Human-readable label shown in the TUI and web panel. |
+| `description` | string | Yes | Help text shown with the field. |
 | `type` | string | Yes | Controls the input widget. See types below. |
 | `default` | any | No | Value written to DB if the user hasn't configured it yet. Omit for `list` fields. |
 | `item_schema` | table | Only for `list` | Defines the sub-fields of each list item. |
-| `options` | string[] | Only for `enum` | The allowed values shown in the TUI dropdown. |
+| `options` | string[] | Only for `enum` | The allowed values shown in the dropdown. |
 
 ### Config Types
 
-| Type | TUI Widget | Notes |
+| Type | Input | Notes |
 | --- | --- | --- |
 | `"string"` | Text input | Free-form text |
 | `"number"` | Number input | Stored as a string; use `tonumber()` when reading |
@@ -86,7 +86,7 @@ Each entry in `item_schema` supports these fields:
 
 **Sub-field types** (all types except `"list"` are allowed):
 
-| Type | TUI Widget |
+| Type | Input |
 | --- | --- |
 | `"string"` | Text input |
 | `"number"` | Text input (use `tonumber()` when reading) |
@@ -98,7 +98,7 @@ Each entry in `item_schema` supports these fields:
 
 ## Enum Config
 
-Use `type = "enum"` when a field must be one of a fixed set of strings. The TUI shows a dropdown instead of a free-text box, preventing invalid input.
+Use `type = "enum"` when a field must be one of a fixed set of strings. The TUI and web panel show a dropdown instead of a free-text box, preventing invalid input.
 
 ```lua
 -- Top-level enum field

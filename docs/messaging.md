@@ -275,7 +275,7 @@ end
 
 ## Discord Cache
 
-These functions return data from the bot's **cached** guild state. Press `u` in the TUI to refresh the cache.
+These functions return data from the bot's **cached** guild state. Press `u` in the TUI or web panel to refresh the cache.
 
 ### `navi.get_roles(guild_id?)`
 
@@ -309,6 +309,26 @@ end
 | --- | --- | --- |
 | `ch.id` | string | The channel's snowflake ID |
 | `ch.name` | string | The channel's display name |
+
+### `navi.get_role_counts()`
+
+Returns how many members have each role, most members first. Needs a version after v1.2.0.
+
+```lua
+for _, role in ipairs(navi.get_role_counts()) do
+    navi.log.info(role.name .. ": " .. role.count)
+end
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `role.id` | string | The role's snowflake ID |
+| `role.name` | string | The role's display name |
+| `role.count` | integer | How many members have it |
+
+### `navi.get_username(user_id)`
+
+Returns the name of a user the bot has seen, or the ID itself if it hasn't. Needs a version after v1.2.0.
 
 ## Bot Status
 

@@ -46,7 +46,7 @@ A self-hosted Discord bot: a Rust binary (poise/serenity + mlua Lua 5.4 + rusqli
 | `core/*.lua` | Built into the binary: event bus, component and modal handler registries. Editing these needs a recompile. |
 | `plugins/*.lua` | Shipped plugins: automod, economy, leveling, stats, utils, verification, warns. |
 | `navi_api.lua` | EmmyLua type stubs; **the authoritative Lua API list**. Not loaded at runtime. |
-| `docs/` | Plugin-author docs (index → sections). Keep in sync with `navi_api.lua`. |
+| `docs/` | Plugin-author docs (index → sections). Keep in sync with `navi_api.lua`. `lua_api_refrence.md` is the same pages joined into one file, and the GitHub wiki has an older single-page copy. |
 
 ## Key mechanics
 

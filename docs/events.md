@@ -39,6 +39,8 @@ end)
 | `"member_leave"` | `{user_id, username, guild_id}` | Fired when a member leaves (since v1.2.0) |
 | `"message_edit"` | `{message_id, channel_id, guild_id, new_content}` | Fired when a message is edited (since v1.2.0) |
 | `"message_delete"` | `{message_id, channel_id, guild_id}` | Fired when a message is deleted (since v1.2.0) |
+| `"reaction_add"` | see `on_reaction_add` below | Fired when someone adds a reaction (after v1.2.0) |
+| `"reaction_remove"` | see `on_reaction_add` below | Fired when a reaction is removed (after v1.2.0) |
 | `"voice_state_update"` | see `on_voice_state_update` below | Fired on any voice state change (since v1.2.0) |
 
 Prefer these events over the global callbacks below: any number of plugins can listen to an event, but only one plugin can own a global callback.
@@ -63,7 +65,9 @@ This is the recommended pattern for cross-plugin data modification. It avoids ti
 
 These are **optional global functions** you can define in your plugin. If the engine sees them, it calls them when the corresponding Discord event fires.
 
-> **Important:** Only one plugin should define each global callback (e.g. `on_reaction_add`). If two plugins define it, the second one overwrites the first. Use the event bus instead when multiple plugins need the same event.
+> **Important:** Defining one of these replaces the built-in function that sends the matching bus event, so `navi.on` listeners stop getting it. Prefer the event bus.
+>
+> Only one plugin should define each global callback (e.g. `on_reaction_add`). If two plugins define it, the second one overwrites the first. Use the event bus instead when multiple plugins need the same event.
 
 ### `on_reaction_add` and `on_reaction_remove`
 

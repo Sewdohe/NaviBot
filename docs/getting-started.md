@@ -4,14 +4,16 @@
 
 Every `.lua` file placed in the `plugins/` directory is a **plugin**. The Rust engine:
 
-1. Scans `plugins/` on startup (and every time you press `r` in the TUI).
+1. Scans `plugins/` on startup (and every time you press `r` in the TUI or web panel).
 2. Sorts files to respect any `navi.depends_on()` declarations, then alphabetically.
 3. Executes each file once, in order, inside a shared Lua state.
 4. After loading all plugins, syncs any registered slash commands to Discord automatically.
 
 All plugin code runs at the top level of the file during loading. This is where you call `navi.register`, `navi.create_slash`, etc. to wire up your handlers.
 
-> **Hot Reload:** Pressing `r` in the TUI re-runs all plugin files from scratch. Your handlers are re-registered and slash commands are re-synced. You do **not** need to restart the bot process to apply code changes.
+> **Hot Reload:** Pressing `r` in the TUI or web panel re-runs all plugin files from scratch. Your handlers are re-registered and slash commands are re-synced. You do **not** need to restart the bot process to apply code changes.
+
+> **If a plugin breaks:** a plugin that fails to load is skipped and its error is logged. The others still load. An error inside a `navi.register` listener is logged too, and the other listeners still run.
 
 > **No sandbox:** All plugins share the same Lua globals. Be careful not to overwrite another plugin's globals accidentally — use `local` for everything that doesn't need to be shared.
 
@@ -30,7 +32,7 @@ navi.depends_on("economy")
 -- 1. Log that we're loading (helps debug load errors)
 navi.log.info("Loading My Plugin")
 
--- 2. Declare TUI-configurable settings
+-- 2. Declare settings (editable in the TUI and web panel)
 navi.register_config("my_plugin", {
     { key = "some_channel", name = "Output Channel", description = "Where to post.", type = "channel", default = "" }
 })
@@ -92,7 +94,7 @@ navi.depends_on("leveling")
 
 ## Logging
 
-Use `navi.log` to write structured messages to the TUI log pane. This is far better than `print()` because it respects log levels and is visible in the dashboard.
+Use `navi.log` to write structured messages to the Logs view of the TUI and web panel. This is far better than `print()` because it respects log levels and is visible in the dashboard.
 
 ```lua
 navi.log.info("Plugin loaded successfully")

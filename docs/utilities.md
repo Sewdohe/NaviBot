@@ -62,7 +62,7 @@ JSON and the database together are the standard pattern for storing **structured
 
 ## Permissions
 
-The permissions system maps users and roles to a level hierarchy. Levels from lowest to highest: `"user"` → `"helper"` → `"moderator"` → `"admin"` → `"owner"`. Permissions are configured from the TUI.
+The permissions system maps users and roles to a level hierarchy. Levels from lowest to highest: `"user"` → `"helper"` → `"moderator"` → `"admin"` → `"owner"`. Permissions are configured from the TUI or web panel (Config → permissions).
 
 ### `navi.require_perm(ctx, level)`
 

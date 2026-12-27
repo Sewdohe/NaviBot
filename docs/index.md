@@ -1,4 +1,4 @@
-# Navi Bot — Lua Plugin API Reference
+# Navi Bot — Plugin Development Guide
 
 Complete guide for writing Lua plugins for the Navi Bot engine. Covers every API function, every data structure, and the patterns used in the real plugins that ship with the bot.
 

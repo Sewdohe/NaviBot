@@ -1,6 +1,6 @@
-# Navi Bot — Lua Plugin API Reference
+# Navi Bot — Plugin Development Guide
 
-This document is the complete guide for writing Lua plugins for the Navi Bot engine. It covers every API function, every data structure, and the patterns used in the real plugins that ship with the bot.
+The pages in [`docs/`](docs/index.md) joined into one file. Edit those, not this.
 
 ---
 
@@ -10,14 +10,16 @@ This document is the complete guide for writing Lua plugins for the Navi Bot eng
 
 Every `.lua` file placed in the `plugins/` directory is a **plugin**. The Rust engine:
 
-1. Scans `plugins/` on startup (and every time you press `r` in the TUI).
+1. Scans `plugins/` on startup (and every time you press `r` in the TUI or web panel).
 2. Sorts files to respect any `navi.depends_on()` declarations, then alphabetically.
 3. Executes each file once, in order, inside a shared Lua state.
 4. After loading all plugins, syncs any registered slash commands to Discord automatically.
 
 All plugin code runs at the top level of the file during loading. This is where you call `navi.register`, `navi.create_slash`, etc. to wire up your handlers.
 
-> **Hot Reload:** Pressing `r` in the TUI re-runs all plugin files from scratch. Your handlers are re-registered and slash commands are re-synced. You do **not** need to restart the bot process to apply code changes.
+> **Hot Reload:** Pressing `r` in the TUI or web panel re-runs all plugin files from scratch. Your handlers are re-registered and slash commands are re-synced. You do **not** need to restart the bot process to apply code changes.
+
+> **If a plugin breaks:** a plugin that fails to load is skipped and its error is logged. The others still load. An error inside a `navi.register` listener is logged too, and the other listeners still run.
 
 > **No sandbox:** All plugins share the same Lua globals. Be careful not to overwrite another plugin's globals accidentally — use `local` for everything that doesn't need to be shared.
 
@@ -36,7 +38,7 @@ navi.depends_on("economy")
 -- 1. Log that we're loading (helps debug load errors)
 navi.log.info("Loading My Plugin")
 
--- 2. Declare TUI-configurable settings
+-- 2. Declare settings (editable in the TUI and web panel)
 navi.register_config("my_plugin", {
     { key = "some_channel", name = "Output Channel", description = "Where to post.", type = "channel", default = "" }
 })
@@ -98,7 +100,7 @@ navi.depends_on("leveling")
 
 ## Logging
 
-Use `navi.log` to write structured messages to the TUI log pane. This is far better than `print()` because it respects log levels and is visible in the dashboard.
+Use `navi.log` to write structured messages to the Logs view of the TUI and web panel. This is far better than `print()` because it respects log levels and is visible in the dashboard.
 
 ```lua
 navi.log.info("Plugin loaded successfully")
@@ -120,7 +122,7 @@ navi.log.error("Something went wrong: " .. tostring(err))
 
 ### `navi.register_config(plugin_name, schema)`
 
-Declares settings that can be edited from the TUI (`c` key) and are persisted in SQLite. Call this **once per plugin**, at the top of the file.
+Declares settings that can be edited from the TUI or [web panel](docs/web-panel.md) (`c` key) and are persisted in SQLite. Call this **once per plugin**, at the top of the file.
 
 - `plugin_name` (string): The unique namespace for this plugin's config (usually the filename without `.lua`).
 - `schema` (table): A list of setting definitions.
@@ -138,16 +140,16 @@ navi.register_config("my_plugin", {
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `key` | string | Yes | The DB key used to store the value. Read back as `config:plugin_name:key`. |
-| `name` | string | Yes | Human-readable label shown in the TUI. |
-| `description` | string | Yes | Help text shown below the field in the TUI. |
+| `name` | string | Yes | Human-readable label shown in the TUI and web panel. |
+| `description` | string | Yes | Help text shown with the field. |
 | `type` | string | Yes | Controls the input widget. See types below. |
 | `default` | any | No | Value written to DB if the user hasn't configured it yet. Omit for `list` fields. |
 | `item_schema` | table | Only for `list` | Defines the sub-fields of each list item. |
-| `options` | string[] | Only for `enum` | The allowed values shown in the TUI dropdown. |
+| `options` | string[] | Only for `enum` | The allowed values shown in the dropdown. |
 
 ### Config Types
 
-| Type | TUI Widget | Notes |
+| Type | Input | Notes |
 | --- | --- | --- |
 | `"string"` | Text input | Free-form text |
 | `"number"` | Number input | Stored as a string; use `tonumber()` when reading |
@@ -202,7 +204,7 @@ Each entry in `item_schema` supports these fields:
 
 **Sub-field types** (all types except `"list"` are allowed):
 
-| Type | TUI Widget |
+| Type | Input |
 | --- | --- |
 | `"string"` | Text input |
 | `"number"` | Text input (use `tonumber()` when reading) |
@@ -214,7 +216,7 @@ Each entry in `item_schema` supports these fields:
 
 ## Enum Config
 
-Use `type = "enum"` when a field must be one of a fixed set of strings. The TUI shows a dropdown instead of a free-text box, preventing invalid input.
+Use `type = "enum"` when a field must be one of a fixed set of strings. The TUI and web panel show a dropdown instead of a free-text box, preventing invalid input.
 
 ```lua
 -- Top-level enum field
@@ -292,11 +294,17 @@ navi.db.set("enabled", true)      -- stored as "true"
 
 > **Important:** Always use `tonumber()` when reading a value you intend to do math with. The database always gives you strings back.
 
+## `navi.db.delete(key)`
+
+Deletes a key. It is namespaced the same way as `get` and `set`.
+
 ## `navi.db.query(sql)`
 
 Executes a raw SQL statement against the `kv_store` table. Returns an array of row tables.
 
-- Each row has a `key` field and a `value` field.
+- Each row has every selected column by name, so `SELECT SUM(value) AS total` gives you `rows[1].total`. Numbers arrive as numbers.
+- The first two columns are also always available as the strings `key` and `value`.
+- Never build the SQL from text a user typed.
 - Use this for sorted queries, `LIKE` pattern searches, and leaderboards — things you can't do with simple get/set.
 
 ```lua
@@ -931,7 +939,7 @@ end
 
 ## Discord Cache
 
-These functions return data from the bot's **cached** guild state. Press `u` in the TUI to refresh the cache.
+These functions return data from the bot's **cached** guild state. Press `u` in the TUI or web panel to refresh the cache.
 
 ### `navi.get_roles(guild_id?)`
 
@@ -965,6 +973,26 @@ end
 | --- | --- | --- |
 | `ch.id` | string | The channel's snowflake ID |
 | `ch.name` | string | The channel's display name |
+
+### `navi.get_role_counts()`
+
+Returns how many members have each role, most members first. Needs a version after v1.2.0.
+
+```lua
+for _, role in ipairs(navi.get_role_counts()) do
+    navi.log.info(role.name .. ": " .. role.count)
+end
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `role.id` | string | The role's snowflake ID |
+| `role.name` | string | The role's display name |
+| `role.count` | integer | How many members have it |
+
+### `navi.get_username(user_id)`
+
+Returns the name of a user the bot has seen, or the ID itself if it hasn't. Needs a version after v1.2.0.
 
 ## Bot Status
 
@@ -1019,6 +1047,14 @@ end)
 | --- | --- | --- |
 | `"message"` | `NaviMsg` | Fired for every message (same data as `navi.register`) |
 | `"member_join"` | `{user_id, username, guild_id}` | Fired when a new member joins the guild |
+| `"member_leave"` | `{user_id, username, guild_id}` | Fired when a member leaves (since v1.2.0) |
+| `"message_edit"` | `{message_id, channel_id, guild_id, new_content}` | Fired when a message is edited (since v1.2.0) |
+| `"message_delete"` | `{message_id, channel_id, guild_id}` | Fired when a message is deleted (since v1.2.0) |
+| `"reaction_add"` | see `on_reaction_add` below | Fired when someone adds a reaction (after v1.2.0) |
+| `"reaction_remove"` | see `on_reaction_add` below | Fired when a reaction is removed (after v1.2.0) |
+| `"voice_state_update"` | see `on_voice_state_update` below | Fired on any voice state change (since v1.2.0) |
+
+Prefer these events over the global callbacks below: any number of plugins can listen to an event, but only one plugin can own a global callback.
 
 You can use `navi.on("message", ...)` as an alternative to `navi.register`. Both work identically.
 
@@ -1040,7 +1076,9 @@ This is the recommended pattern for cross-plugin data modification. It avoids ti
 
 These are **optional global functions** you can define in your plugin. If the engine sees them, it calls them when the corresponding Discord event fires.
 
-> **Important:** Only one plugin should define each global callback (e.g. `on_reaction_add`). If two plugins define it, the second one overwrites the first. Use the event bus instead when multiple plugins need the same event.
+> **Important:** Defining one of these replaces the built-in function that sends the matching bus event, so `navi.on` listeners stop getting it. Prefer the event bus.
+>
+> Only one plugin should define each global callback (e.g. `on_reaction_add`). If two plugins define it, the second one overwrites the first. Use the event bus instead when multiple plugins need the same event.
 
 ### `on_reaction_add` and `on_reaction_remove`
 
@@ -1237,7 +1275,7 @@ JSON and the database together are the standard pattern for storing **structured
 
 ## Permissions
 
-The permissions system maps users and roles to a level hierarchy. Levels from lowest to highest: `"user"` → `"helper"` → `"moderator"` → `"admin"` → `"owner"`. Permissions are configured from the TUI.
+The permissions system maps users and roles to a level hierarchy. Levels from lowest to highest: `"user"` → `"helper"` → `"moderator"` → `"admin"` → `"owner"`. Permissions are configured from the TUI or web panel (Config → permissions).
 
 ### `navi.require_perm(ctx, level)`
 
@@ -1268,6 +1306,43 @@ Returns the user's highest permission level as a string. Never returns `nil`; de
 local level = navi.get_perm_level(ctx)
 ctx.reply("Your permission level is: " .. level)
 ```
+
+---
+
+# Widgets
+
+*Needs a version after v1.2.0.*
+
+Plugins can add panels to the **Home** view of the TUI and the web panel.
+
+## `navi.register_widget(id, title, render)`
+
+- `id` (string): unique across all plugins. Registering the same id again replaces the widget.
+- `title` (string): shown in the panel's border.
+- `render` (function): returns a list of blocks. It runs about every 5 seconds while someone has the Home view open.
+
+```lua
+navi.register_widget("tickets", "Tickets", function()
+    local open = tonumber(navi.db.get("tickets:open")) or 0
+    return {
+        { type = "stat", label = "Open", value = open },
+        { type = "bar", label = "Capacity", value = open, max = 50 },
+        { type = "table", columns = { "User", "Age" }, rows = { { "moss", "2h" }, { "ferris", "1d" } } },
+        { type = "text", text = "Oldest tickets are at the bottom." },
+    }
+end)
+```
+
+| Block | Fields |
+|---|---|
+| `stat` | `label`, `value` |
+| `bar` | `label`, `value`, `max` (numbers) |
+| `table` | `columns` (strings), `rows` (lists of values, first 50 shown) |
+| `text` | `text` |
+
+If `render` fails, its panel shows the error and the rest keep working. It is stopped after half a second, so read saved data rather than calling Discord or the web from it.
+
+`navi.get_username(user_id)` turns an ID into a name for display. It returns the ID itself if the bot hasn't seen that user yet.
 
 ---
 
@@ -1403,7 +1478,7 @@ end
 
 ### Reloading and global state
 
-When you press `r` in the TUI, every plugin file is re-executed from scratch:
+When you press `r` in the TUI or web panel, every plugin file is re-executed from scratch:
 
 - All `navi.register`, `navi.create_slash`, `navi.register_component`, and `navi.register_modal` calls run again — this is expected and correct.
 - Any **global variables** set during the previous load are still present. If your plugin does something like `INITIALIZED = true` and checks it, that check will be `true` on the second load.

@@ -1,5 +1,7 @@
 # Web Panel
 
+*Needs a version after v1.2.0. Until the next release, build it from source.*
+
 Manage the bot from a browser. It has the same look and hotkeys as the terminal UI, and works on a phone.
 
 ## Turning it on

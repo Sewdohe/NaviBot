@@ -130,7 +130,7 @@ end
 
 ### Reloading and global state
 
-When you press `r` in the TUI, every plugin file is re-executed from scratch:
+When you press `r` in the TUI or web panel, every plugin file is re-executed from scratch:
 
 - All `navi.register`, `navi.create_slash`, `navi.register_component`, and `navi.register_modal` calls run again — this is expected and correct.
 - Any **global variables** set during the previous load are still present. If your plugin does something like `INITIALIZED = true` and checks it, that check will be `true` on the second load.

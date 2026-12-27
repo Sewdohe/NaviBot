@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Working notes for AI assistants (and humans) on NaviBot. Verified against the code on 2026-12-25 (v1.2.0 + web panel).
+Working notes for AI assistants (and humans) on NaviBot. Verified against the code on 2026-12-25 (v1.3.0).
 
 ## Commands
 

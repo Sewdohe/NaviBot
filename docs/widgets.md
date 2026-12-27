@@ -1,6 +1,6 @@
 # Widgets
 
-*Needs a version after v1.2.0.*
+*Since v1.3.0.*
 
 Plugins can add panels to the **Home** view of the TUI and the web panel.
 

@@ -27,8 +27,6 @@ With Navi, you never have to recompile your Rust binary to add new bot features.
 * A Discord Bot Token.
 * Rust and Cargo, or a ready-made build from [Releases](https://github.com/Sewdohe/NaviBot/releases).
 
-> The web panel and plugin widgets are newer than v1.2.0. Until the next release, build from source to get them.
-
 ### Installation
 1. Clone the repository.
 2. Create a `.env` file in the root directory and add your bot token: `DISCORD_TOKEN=your_token_here`

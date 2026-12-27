@@ -312,7 +312,7 @@ end
 
 ### `navi.get_role_counts()`
 
-Returns how many members have each role, most members first. Needs a version after v1.2.0.
+Returns how many members have each role, most members first. Since v1.3.0.
 
 ```lua
 for _, role in ipairs(navi.get_role_counts()) do
@@ -328,7 +328,7 @@ end
 
 ### `navi.get_username(user_id)`
 
-Returns the name of a user the bot has seen, or the ID itself if it hasn't. Needs a version after v1.2.0.
+Returns the name of a user the bot has seen, or the ID itself if it hasn't. Since v1.3.0.
 
 ## Bot Status
 

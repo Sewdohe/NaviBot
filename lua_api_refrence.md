@@ -976,7 +976,7 @@ end
 
 ### `navi.get_role_counts()`
 
-Returns how many members have each role, most members first. Needs a version after v1.2.0.
+Returns how many members have each role, most members first. Since v1.3.0.
 
 ```lua
 for _, role in ipairs(navi.get_role_counts()) do
@@ -992,7 +992,7 @@ end
 
 ### `navi.get_username(user_id)`
 
-Returns the name of a user the bot has seen, or the ID itself if it hasn't. Needs a version after v1.2.0.
+Returns the name of a user the bot has seen, or the ID itself if it hasn't. Since v1.3.0.
 
 ## Bot Status
 
@@ -1050,8 +1050,8 @@ end)
 | `"member_leave"` | `{user_id, username, guild_id}` | Fired when a member leaves (since v1.2.0) |
 | `"message_edit"` | `{message_id, channel_id, guild_id, new_content}` | Fired when a message is edited (since v1.2.0) |
 | `"message_delete"` | `{message_id, channel_id, guild_id}` | Fired when a message is deleted (since v1.2.0) |
-| `"reaction_add"` | see `on_reaction_add` below | Fired when someone adds a reaction (after v1.2.0) |
-| `"reaction_remove"` | see `on_reaction_add` below | Fired when a reaction is removed (after v1.2.0) |
+| `"reaction_add"` | see `on_reaction_add` below | Fired when someone adds a reaction (since v1.3.0) |
+| `"reaction_remove"` | see `on_reaction_add` below | Fired when a reaction is removed (since v1.3.0) |
 | `"voice_state_update"` | see `on_voice_state_update` below | Fired on any voice state change (since v1.2.0) |
 
 Prefer these events over the global callbacks below: any number of plugins can listen to an event, but only one plugin can own a global callback.
@@ -1311,7 +1311,7 @@ ctx.reply("Your permission level is: " .. level)
 
 # Widgets
 
-*Needs a version after v1.2.0.*
+*Since v1.3.0.*
 
 Plugins can add panels to the **Home** view of the TUI and the web panel.
 
